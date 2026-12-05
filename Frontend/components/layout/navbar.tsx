@@ -1,0 +1,151 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { Menu, X } from "lucide-react";
+import { useAuthModal } from "@/components/auth/auth-modal-provider";
+import { BriefReadyLogo } from "@/components/ui/logo";
+import { useActiveSection } from "@/hooks/use-active-section";
+import { NAV_ITEMS, NAV_SECTION_IDS } from "@/lib/nav";
+import { cn } from "@/lib/utils";
+
+export function Navbar() {
+  const [scrolled, setScrolled] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const active = useActiveSection(NAV_SECTION_IDS);
+  const { openAuth } = useAuthModal();
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 48);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const openFromMenu = (mode: "login" | "register") => {
+    setMenuOpen(false);
+    openAuth(mode);
+  };
+
+  return (
+    <header className="fixed inset-x-0 top-0 z-50 px-4 py-3 md:px-8">
+      <nav
+        aria-label="Primary"
+        className={cn(
+          "mx-auto flex max-w-7xl items-center justify-between gap-6 rounded-full px-4 py-2.5 transition-all duration-500 lg:px-6",
+          scrolled
+            ? "border border-brand-deep/10 bg-white/85 text-brand-deep shadow-lg backdrop-blur-xl"
+            : "border border-transparent text-white",
+        )}
+      >
+        <a href="#home" className="flex items-center" aria-label="BriefReady home">
+          <BriefReadyLogo />
+        </a>
+
+        <ul className="hidden items-center gap-1 md:flex">
+          {NAV_ITEMS.map((item) => {
+            const isActive = active === item.id;
+            return (
+              <li key={item.id}>
+                <a
+                  href={item.href}
+                  aria-current={isActive ? "location" : undefined}
+                  className={cn(
+                    "relative block rounded-full px-4 py-2 text-sm font-medium transition",
+                    isActive ? (scrolled ? "text-brand-purple" : "text-white") : "opacity-70 hover:opacity-100",
+                  )}
+                >
+                  {item.label}
+                  {isActive && (
+                    <motion.span
+                      layoutId="nav-indicator"
+                      className="absolute inset-x-4 -bottom-0.5 h-0.5 rounded-full bg-brand-lime"
+                      transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                    />
+                  )}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="hidden items-center gap-2 md:flex">
+          <button
+            type="button"
+            onClick={() => openAuth("login")}
+            className="rounded-full px-4 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => openAuth("register")}
+            className="rounded-full bg-brand-lime px-5 py-2 text-sm font-semibold text-brand-deep shadow-[0_0_20px_-6px_rgba(182,243,74,0.7)] transition hover:-translate-y-0.5"
+          >
+            Get Started
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setMenuOpen((open) => !open)}
+          aria-expanded={menuOpen}
+          aria-controls="mobile-menu"
+          aria-label={menuOpen ? "Close menu" : "Open menu"}
+          className="relative flex h-10 w-10 items-center justify-center rounded-full md:hidden"
+        >
+          {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+        </button>
+      </nav>
+
+      <AnimatePresence>
+        {menuOpen && (
+          <motion.div
+            id="mobile-menu"
+            key="mobile-menu"
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            transition={{ duration: 0.3 }}
+            className="fixed inset-0 z-40 flex flex-col justify-center bg-brand-deep/97 px-8 pt-24 text-white md:hidden"
+          >
+            <ul className="space-y-2">
+              {NAV_ITEMS.map((item, index) => (
+                <motion.li
+                  key={item.id}
+                  initial={{ opacity: 0, x: -16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: 0.08 + index * 0.06 }}
+                >
+                  <a
+                    href={item.href}
+                    onClick={() => setMenuOpen(false)}
+                    className="block py-3 font-heading text-3xl font-semibold"
+                  >
+                    {item.label}
+                  </a>
+                </motion.li>
+              ))}
+            </ul>
+            <div className="mt-10 flex gap-3">
+              <button
+                type="button"
+                onClick={() => openFromMenu("login")}
+                className="flex-1 rounded-full border border-white/25 px-5 py-3 text-sm font-semibold"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => openFromMenu("register")}
+                className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep"
+              >
+                Get Started
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </header>
+  );
+}
