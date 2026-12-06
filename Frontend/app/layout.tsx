@@ -18,9 +18,16 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
+  applicationName: "BriefReady",
   title: "BriefReady: Clarity before code",
   description:
     "AI-powered requirement intelligence that turns vague client messages into structured, actionable project briefs.",
+  openGraph: {
+    title: "BriefReady: Clarity before code",
+    description:
+      "AI-powered requirement intelligence that turns vague client messages into structured, actionable project briefs.",
+    type: "website",
+  },
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -4,48 +4,25 @@ import { forwardRef, useEffect, useRef, useState, type InputHTMLAttributes, type
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { AlertCircle, Eye, EyeOff, Loader2, X } from "lucide-react";
+import { ApiRequestError, loginUser, registerUser } from "@/lib/api/auth";
+import { smoothScrollToId } from "@/lib/animations/smooth-scroll";
+import {
+  ROLE_OPTIONS,
+  loginSchema,
+  registerSchema,
+  type LoginValues,
+  type RegisterValues,
+} from "@/lib/auth-validation";
 import { BriefReadyLogo } from "@/components/ui/logo";
 import { cn } from "@/lib/utils";
+import { useAuthModal } from "./auth-modal-provider";
 
 export type AuthMode = "login" | "register";
+export { ROLE_OPTIONS };
 
-export const ROLE_OPTIONS = ["Freelancer", "Project Manager", "Development Team", "Client / Reviewer"] as const;
-
-const loginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, "Enter your email address.")
-    .email("Enter a valid email address."),
-  password: z.string().min(8, "Password must be at least 8 characters."),
-  remember: z.boolean(),
-});
-
-const registerSchema = z
-  .object({
-    fullName: z.string().trim().min(2, "Enter your full name."),
-    workEmail: z
-      .string()
-      .trim()
-      .min(1, "Enter your work email.")
-      .email("Enter a valid work email."),
-    password: z.string().min(8, "Use at least 8 characters."),
-    confirmPassword: z.string().min(1, "Confirm your password."),
-    workspaceName: z.string().trim().min(2, "Name your workspace."),
-    role: z
-      .string()
-      .refine((value) => (ROLE_OPTIONS as readonly string[]).includes(value), "Choose the role that fits you best."),
-    terms: z.boolean().refine((value) => value, "You need to accept the terms to continue."),
-  })
-  .refine((data) => data.password === data.confirmPassword, {
-    path: ["confirmPassword"],
-    message: "Passwords don't match.",
-  });
-
-type LoginValues = z.infer<typeof loginSchema>;
-type RegisterValues = z.infer<typeof registerSchema>;
+type NoticeTone = "info" | "success" | "error";
+type NoticeState = { tone: NoticeTone; text: string } | null;
 
 const container: Variants = {
   hidden: {},
@@ -114,11 +91,20 @@ function Field({ id, label, error, children }: { id: string; label: string; erro
   );
 }
 
-function Notice({ message }: { message: string | null }) {
-  if (!message) return null;
+function Notice({ notice }: { notice: NoticeState }) {
+  if (!notice) return null;
+  const toneClass =
+    notice.tone === "error"
+      ? "bg-status-missing/10 text-status-missing"
+      : notice.tone === "success"
+        ? "bg-status-confirmed/10 text-status-confirmed"
+        : "bg-brand-violet/10 text-brand-deep";
   return (
-    <div role="status" className="rounded-xl bg-brand-violet/10 p-3 text-sm leading-relaxed text-brand-deep">
-      {message}
+    <div
+      role={notice.tone === "error" ? "alert" : "status"}
+      className={cn("rounded-xl p-3 text-sm leading-relaxed", toneClass)}
+    >
+      {notice.text}
     </div>
   );
 }
@@ -142,21 +128,61 @@ function GooglePlaceholder({ onClick }: { onClick: () => void }) {
   );
 }
 
-function LoginForm({ onSwitch }: { onSwitch: () => void }) {
-  const [notice, setNotice] = useState<string | null>(null);
+function LoginForm({
+  onSwitch,
+  prefillEmail,
+  initialNotice,
+}: {
+  onSwitch: () => void;
+  prefillEmail?: string;
+  initialNotice?: NoticeState;
+}) {
+  const { setAuthenticatedUser, closeAuth } = useAuthModal();
+  const [notice, setNotice] = useState<NoticeState>(initialNotice ?? null);
   const {
     register,
     handleSubmit,
+    setError,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: "", password: "", remember: false },
+    defaultValues: { email: prefillEmail ?? "", password: "", remember: false },
   });
 
-  const onSubmit = async () => {
+  useEffect(() => {
+    if (prefillEmail) {
+      setValue("email", prefillEmail);
+    }
+  }, [prefillEmail, setValue]);
+
+  useEffect(() => {
+    if (initialNotice) {
+      setNotice(initialNotice);
+    }
+  }, [initialNotice]);
+
+  const onSubmit = async (values: LoginValues) => {
+    if (isSubmitting) return;
     setNotice(null);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    setNotice("Frontend preview: sign-in isn't connected to a backend yet, so nothing was authenticated.");
+    try {
+      const result = await loginUser(values);
+      setAuthenticatedUser(result.user);
+      closeAuth();
+      smoothScrollToId("demo");
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        if (error.fieldErrors?.email?.[0]) {
+          setError("email", { message: error.fieldErrors.email[0] });
+        }
+        if (error.fieldErrors?.password?.[0]) {
+          setError("password", { message: error.fieldErrors.password[0] });
+        }
+        setNotice({ tone: "error", text: error.message });
+        return;
+      }
+      setNotice({ tone: "error", text: "Unable to sign in right now. Please try again." });
+    }
   };
 
   return (
@@ -213,7 +239,12 @@ function LoginForm({ onSwitch }: { onSwitch: () => void }) {
           </label>
           <button
             type="button"
-            onClick={() => setNotice("Password reset isn't connected in this frontend build.")}
+            onClick={() =>
+              setNotice({
+                tone: "info",
+                text: "Password reset is not available yet. Contact support if you need access.",
+              })
+            }
             className="font-medium text-brand-purple underline-offset-4 hover:underline"
           >
             Forgot password?
@@ -237,11 +268,18 @@ function LoginForm({ onSwitch }: { onSwitch: () => void }) {
         </motion.div>
 
         <motion.div variants={item} className="space-y-3">
-          <Notice message={notice} />
+          <Notice notice={notice} />
           <div className="flex items-center gap-3 text-xs uppercase tracking-wide text-brand-deep/40">
             <span className="h-px flex-1 bg-brand-deep/10" /> or <span className="h-px flex-1 bg-brand-deep/10" />
           </div>
-          <GooglePlaceholder onClick={() => setNotice("Google sign-in is a frontend placeholder in this build.")} />
+          <GooglePlaceholder
+            onClick={() =>
+              setNotice({
+                tone: "info",
+                text: "Google sign-in is not enabled yet. Please sign in with your email and password.",
+              })
+            }
+          />
         </motion.div>
       </motion.form>
 
@@ -255,11 +293,18 @@ function LoginForm({ onSwitch }: { onSwitch: () => void }) {
   );
 }
 
-function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
-  const [notice, setNotice] = useState<string | null>(null);
+function RegisterForm({
+  onSwitch,
+  onRegistered,
+}: {
+  onSwitch: () => void;
+  onRegistered: (email: string) => void;
+}) {
+  const [notice, setNotice] = useState<NoticeState>(null);
   const {
     register,
     handleSubmit,
+    setError,
     watch,
     formState: { errors, isSubmitting },
   } = useForm<RegisterValues>({
@@ -277,10 +322,33 @@ function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
 
   const passwordScore = getPasswordScore(watch("password") ?? "");
 
-  const onSubmit = async () => {
+  const onSubmit = async (values: RegisterValues) => {
+    if (isSubmitting) return;
     setNotice(null);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    setNotice("Frontend preview: registration isn't connected to a backend yet, so no account was created.");
+    try {
+      const result = await registerUser(values);
+      onRegistered(result.user.email);
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        const fieldMap: Array<[keyof RegisterValues, string | undefined]> = [
+          ["fullName", error.fieldErrors?.fullName?.[0] ?? error.fieldErrors?.full_name?.[0]],
+          ["workEmail", error.fieldErrors?.workEmail?.[0] ?? error.fieldErrors?.email?.[0]],
+          ["password", error.fieldErrors?.password?.[0]],
+          ["confirmPassword", error.fieldErrors?.confirmPassword?.[0]],
+          ["workspaceName", error.fieldErrors?.workspaceName?.[0] ?? error.fieldErrors?.workspace_name?.[0]],
+          ["role", error.fieldErrors?.role?.[0]],
+          ["terms", error.fieldErrors?.terms?.[0]],
+        ];
+        for (const [field, message] of fieldMap) {
+          if (message) {
+            setError(field, { message });
+          }
+        }
+        setNotice({ tone: "error", text: error.message });
+        return;
+      }
+      setNotice({ tone: "error", text: "Unable to create your account right now. Please try again." });
+    }
   };
 
   return (
@@ -419,7 +487,7 @@ function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
               "Create My Account"
             )}
           </button>
-          <Notice message={notice} />
+          <Notice notice={notice} />
         </motion.div>
       </motion.form>
 
@@ -442,9 +510,15 @@ type AuthModalProps = {
 export function AuthModal({ mode, onModeChange, onClose }: AuthModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const [prefillEmail, setPrefillEmail] = useState<string | undefined>(undefined);
+  const [loginNotice, setLoginNotice] = useState<NoticeState>(null);
 
   useEffect(() => {
-    if (!mode) return;
+    if (!mode) {
+      setPrefillEmail(undefined);
+      setLoginNotice(null);
+      return;
+    }
 
     triggerRef.current = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
@@ -526,9 +600,29 @@ export function AuthModal({ mode, onModeChange, onClose }: AuthModalProps) {
               transition={{ duration: 0.35, ease: "easeOut" }}
             >
               {mode === "login" ? (
-                <LoginForm onSwitch={() => onModeChange("register")} />
+                <LoginForm
+                  prefillEmail={prefillEmail}
+                  initialNotice={loginNotice}
+                  onSwitch={() => {
+                    setLoginNotice(null);
+                    onModeChange("register");
+                  }}
+                />
               ) : (
-                <RegisterForm onSwitch={() => onModeChange("login")} />
+                <RegisterForm
+                  onSwitch={() => {
+                    setLoginNotice(null);
+                    onModeChange("login");
+                  }}
+                  onRegistered={(email) => {
+                    setPrefillEmail(email);
+                    setLoginNotice({
+                      tone: "success",
+                      text: "Account created! Sign in with your email and password.",
+                    });
+                    onModeChange("login");
+                  }}
+                />
               )}
             </motion.div>
           </motion.div>

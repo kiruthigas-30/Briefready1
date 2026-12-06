@@ -13,7 +13,7 @@ export function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const active = useActiveSection(NAV_SECTION_IDS);
-  const { openAuth } = useAuthModal();
+  const { openAuth, user, isLoggingOut, logout } = useAuthModal();
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 48);
@@ -70,20 +70,43 @@ export function Navbar() {
         </ul>
 
         <div className="hidden items-center gap-2 md:flex">
-          <button
-            type="button"
-            onClick={() => openAuth("login")}
-            className="rounded-full px-4 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            onClick={() => openAuth("register")}
-            className="rounded-full bg-brand-lime px-5 py-2 text-sm font-semibold text-brand-deep shadow-[0_0_20px_-6px_rgba(182,243,74,0.7)] transition hover:-translate-y-0.5"
-          >
-            Get Started
-          </button>
+          {user ? (
+            <>
+              <span className="max-w-[180px] truncate px-3 py-2 text-sm font-medium opacity-85" title={user.email}>
+                {user.fullName}
+              </span>
+              <button
+                type="button"
+                disabled={isLoggingOut}
+                onClick={() => void logout()}
+                className={cn(
+                  "rounded-full px-4 py-2 text-sm font-semibold transition disabled:opacity-60",
+                  scrolled
+                    ? "border border-brand-deep/15 text-brand-deep hover:bg-brand-bg"
+                    : "border border-white/25 text-white hover:bg-white/10",
+                )}
+              >
+                {isLoggingOut ? "Signing out…" : "Logout"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => openAuth("login")}
+                className="rounded-full px-4 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => openAuth("register")}
+                className="rounded-full bg-brand-lime px-5 py-2 text-sm font-semibold text-brand-deep shadow-[0_0_20px_-6px_rgba(182,243,74,0.7)] transition hover:-translate-y-0.5"
+              >
+                Get Started
+              </button>
+            </>
+          )}
         </div>
 
         <button
@@ -128,20 +151,41 @@ export function Navbar() {
               ))}
             </ul>
             <div className="mt-10 flex gap-3">
-              <button
-                type="button"
-                onClick={() => openFromMenu("login")}
-                className="flex-1 rounded-full border border-white/25 px-5 py-3 text-sm font-semibold"
-              >
-                Login
-              </button>
-              <button
-                type="button"
-                onClick={() => openFromMenu("register")}
-                className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep"
-              >
-                Get Started
-              </button>
+              {user ? (
+                <>
+                  <span className="flex flex-1 items-center truncate rounded-full border border-white/15 px-4 py-3 text-sm font-medium text-white/85">
+                    {user.fullName}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void logout();
+                    }}
+                    className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep disabled:opacity-60"
+                  >
+                    {isLoggingOut ? "Signing out…" : "Logout"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openFromMenu("login")}
+                    className="flex-1 rounded-full border border-white/25 px-5 py-3 text-sm font-semibold"
+                  >
+                    Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openFromMenu("register")}
+                    className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep"
+                  >
+                    Get Started
+                  </button>
+                </>
+              )}
             </div>
           </motion.div>
         )}

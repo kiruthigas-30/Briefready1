@@ -1,0 +1,170 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import List, Literal, Optional
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_INSECURE_SECRET_VALUES = {
+    "",
+    "dev-only-insecure-change-me-in-production-32chars",
+    "change-this-to-a-long-random-secret-key-at-least-32-chars",
+}
+
+
+def normalize_database_url(database_url: str) -> str:
+    """Normalize PostgreSQL scheme aliases while preserving SQLite URLs."""
+    url = database_url.strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_NAME: str = "BriefReady API"
+    ENVIRONMENT: str = "development"
+    DEBUG: bool = True
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: Literal["text", "json"] = "text"
+    CLEANUP_INTERVAL_MINUTES: int = 0
+    CSRF_PROTECTION_ENABLED: bool = True
+
+    DATABASE_URL: str = "sqlite:///./briefready.db"
+    MONGODB_URL: str = ""
+    MONGODB_URI: str = ""
+    MONGODB_DB_NAME: str = "briefready"
+    MONGODB_CONNECT_TIMEOUT_MS: int = 10000
+    MONGODB_SERVER_SELECTION_TIMEOUT_MS: int = 10000
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_RECYCLE_SECONDS: int = 1800
+
+    SECRET_KEY: str = "dev-only-insecure-change-me-in-production-32chars"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    REMEMBER_TOKEN_EXPIRE_MINUTES: int = 43200
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 30
+    EMAIL_VERIFICATION_TOKEN_EXPIRE_MINUTES: int = 1440
+    REQUIRE_EMAIL_VERIFICATION: bool = False
+    COOKIE_NAME: str = "briefready_access_token"
+    REFRESH_COOKIE_NAME: str = "briefready_refresh_token"
+    COOKIE_SECURE: Optional[bool] = None
+    COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    COOKIE_DOMAIN: Optional[str] = None
+    FRONTEND_APP_URL: str = "http://localhost:3000"
+
+    EMAIL_PROVIDER: Literal["console", "smtp", "disabled"] = "console"
+    EMAIL_FROM_ADDRESS: str = "no-reply@briefready.local"
+    EMAIL_FROM_NAME: str = "BriefReady"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USE_TLS: bool = True
+
+    CORS_ORIGINS: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:3001,http://127.0.0.1:3001,"
+        "http://localhost:3002,http://127.0.0.1:3002"
+    )
+    TRUST_PROXY_HEADERS: bool = False
+    ENABLE_API_DOCS: Optional[bool] = None
+
+    MAX_UPLOAD_SIZE_BYTES: int = 5 * 1024 * 1024
+    UPLOAD_DIR: str = "./uploads"
+
+    AI_PROVIDER: str = "gemini"
+    ALLOW_AI_FALLBACK: bool = True
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    AI_TIMEOUT_SECONDS: int = 30
+    AI_MAX_RETRIES: int = 2
+    AI_RETRY_BACKOFF_SECONDS: float = 0.5
+
+    AUTH_RATE_LIMIT_PER_MINUTE: int = 30
+    AI_RATE_LIMIT_PER_MINUTE: int = 15
+    REDIS_URL: str = ""
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        return [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.COOKIE_SECURE is not None:
+            return self.COOKIE_SECURE
+        return self.is_production
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_API_DOCS is not None:
+            return self.ENABLE_API_DOCS
+        return not self.is_production
+
+    @property
+    def normalized_database_url(self) -> str:
+        return normalize_database_url(self.DATABASE_URL)
+
+    @property
+    def mongo_uri(self) -> str:
+        return (self.MONGODB_URL or self.MONGODB_URI).strip()
+
+    @property
+    def upload_path(self) -> Path:
+        return Path(self.UPLOAD_DIR)
+
+    def validate_runtime_settings(self) -> None:
+        """Fail fast if unsafe placeholder configuration is used in production."""
+        if self.COOKIE_SAMESITE == "none" and not self.cookie_secure:
+            raise RuntimeError("COOKIE_SAMESITE='none' requires COOKIE_SECURE=true.")
+
+        if self.mongo_uri and not self.mongo_uri.startswith(("mongodb://", "mongodb+srv://")):
+            raise RuntimeError("MONGODB_URL must use 'mongodb://' or 'mongodb+srv://' scheme.")
+
+        if not self.is_production:
+            return
+
+        errors: list[str] = []
+        if not self.mongo_uri:
+            errors.append("MONGODB_URL must be configured when ENVIRONMENT=production.")
+        if not self.MONGODB_DB_NAME.strip():
+            errors.append("MONGODB_DB_NAME must not be empty.")
+        secret = self.SECRET_KEY.strip()
+        if (
+            secret in _INSECURE_SECRET_VALUES
+            or secret.startswith(("dev-only-", "change-this-", "pytest-"))
+            or len(secret.encode("utf-8")) < 32
+        ):
+            errors.append("SECRET_KEY must be replaced with a random secret of at least 32 bytes.")
+
+        if self.DEBUG:
+            errors.append("DEBUG must be false when ENVIRONMENT=production.")
+
+        origins = self.cors_origin_list
+        if not origins:
+            errors.append("CORS_ORIGINS must define at least one explicit frontend origin.")
+        elif "*" in origins:
+            errors.append("CORS_ORIGINS cannot include wildcard '*' with credentialed requests.")
+
+        if errors:
+            raise RuntimeError("Invalid production configuration: " + " ".join(errors))
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

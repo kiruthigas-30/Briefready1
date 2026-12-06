@@ -8,11 +8,11 @@ export function Footer() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="border-t border-white/15 bg-brand-deep/65 px-6 py-16 text-white backdrop-blur-sm md:px-12 lg:px-24">
+    <footer className="border-t border-white/15 bg-brand-deep/25 px-6 py-16 text-white md:px-12 lg:px-24">
       <div className="mx-auto grid max-w-7xl gap-12 md:grid-cols-[1.4fr_1fr_1fr]">
         <div className="space-y-4">
           <BriefReadyLogo />
-          <p className="max-w-sm text-sm leading-relaxed text-white/65">
+          <p className="max-w-sm text-sm leading-relaxed text-white/75">
             AI-powered requirement intelligence that turns vague client messages into clear, structured and actionable project briefs.
           </p>
         </div>

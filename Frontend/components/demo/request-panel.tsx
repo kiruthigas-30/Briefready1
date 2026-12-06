@@ -1,5 +1,9 @@
+"use client";
+
+import { useRef, useState, type ChangeEvent } from "react";
+import { Loader2, Sparkles, Upload } from "lucide-react";
 import { SAMPLE_CLIENT_REQUEST } from "@/lib/sample-data";
-import type { DemoRequirement } from "./use-demo-state";
+import type { DemoRequirement, DemoState } from "./use-demo-state";
 
 const MARK_CLASS: Record<DemoRequirement["status"], string> = {
   confirmed: "bg-status-confirmed/20 text-brand-deep ring-status-confirmed/60",
@@ -8,47 +12,145 @@ const MARK_CLASS: Record<DemoRequirement["status"], string> = {
 };
 
 /** Renders the original client request, highlighting the selected requirement's source phrase. */
-export function RequestPanel({ selected }: { selected: DemoRequirement }) {
-  const phrase = selected.highlight;
-  const index = phrase ? SAMPLE_CLIENT_REQUEST.indexOf(phrase) : -1;
+export function RequestPanel({ demo }: { demo: DemoState }) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [editingInput, setEditingInput] = useState(false);
+
+  const selected = demo.selected;
+  const sourceText = demo.isAuthenticated ? demo.requestText : SAMPLE_CLIENT_REQUEST;
+  const phrase = selected?.highlight ?? null;
+  const index = phrase && sourceText ? sourceText.indexOf(phrase) : -1;
+
+  const onFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const extracted = await demo.uploadDocument(file);
+    if (extracted) {
+      setEditingInput(true);
+    }
+  };
 
   return (
-    <section aria-labelledby="request-heading" className="rounded-3xl border border-white/25 bg-white/90 p-6 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-7">
-      <div className="flex items-center justify-between">
+    <section
+      aria-labelledby="request-heading"
+      className="rounded-3xl border border-white/25 bg-white/90 p-6 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-7"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="request-heading" className="font-heading text-lg font-semibold">
           Original client request
         </h3>
-        <span className="rounded-full bg-brand-bg px-3 py-1 text-[11px] font-medium text-brand-deep/60">Email · 2 min ago</span>
+        {demo.isAuthenticated ? (
+          <span className="rounded-full bg-brand-bg px-3 py-1 text-[11px] font-medium text-brand-deep/65">
+            {demo.activeProject ? demo.activeProject.project_name : "No project selected"}
+          </span>
+        ) : (
+          <span className="rounded-full bg-brand-bg px-3 py-1 text-[11px] font-medium text-brand-deep/60">
+            Email · 2 min ago
+          </span>
+        )}
       </div>
 
-      <p className="mt-5 text-[15px] leading-8 text-brand-deep/85" aria-live="polite">
-        {index >= 0 && phrase ? (
-          <>
-            {SAMPLE_CLIENT_REQUEST.slice(0, index)}
-            <mark
-              className={`rounded px-1 ring-2 transition-colors duration-300 ${MARK_CLASS[selected.status]}`}
-            >
-              {phrase}
-            </mark>
-            {SAMPLE_CLIENT_REQUEST.slice(index + phrase.length)}
-          </>
-        ) : (
-          SAMPLE_CLIENT_REQUEST
-        )}
-      </p>
+      {sourceText ? (
+        <p className="mt-5 whitespace-pre-line text-[15px] leading-8 text-brand-deep/85" aria-live="polite">
+          {index >= 0 && phrase ? (
+            <>
+              {sourceText.slice(0, index)}
+              <mark
+                className={`rounded px-1 ring-2 transition-colors duration-300 ${MARK_CLASS[selected!.status]}`}
+              >
+                {phrase}
+              </mark>
+              {sourceText.slice(index + phrase.length)}
+            </>
+          ) : (
+            sourceText
+          )}
+        </p>
+      ) : (
+        <p className="mt-5 text-sm text-brand-deep/60">
+          Paste a client conversation or upload a `.txt`, `.md`, `.pdf`, or `.docx` file to begin AI analysis.
+        </p>
+      )}
 
-      <p className="mt-5 rounded-xl bg-brand-bg p-3 text-xs leading-relaxed text-brand-deep/70">
-        {phrase ? (
-          <>
-            Highlighted: <span className="font-semibold text-brand-deep">{selected.title}</span>
-          </>
-        ) : (
-          <>
-            No direct phrase for <span className="font-semibold text-brand-deep">{selected.title}</span>. This gap comes
-            from what the request leaves out.
-          </>
-        )}
-      </p>
+      {selected && (
+        <p className="mt-5 rounded-xl bg-brand-bg p-3 text-xs leading-relaxed text-brand-deep/70">
+          {phrase ? (
+            <>
+              Highlighted: <span className="font-semibold text-brand-deep">{selected.title}</span>
+            </>
+          ) : (
+            <>
+              No direct phrase for <span className="font-semibold text-brand-deep">{selected.title}</span>. This gap comes
+              from what the request leaves out.
+            </>
+          )}
+        </p>
+      )}
+
+      {demo.isAuthenticated && demo.activeProject && (
+        <div className="mt-5 border-t border-brand-deep/10 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingInput((v) => !v)}
+              className="text-xs font-semibold text-brand-purple underline-offset-4 hover:underline"
+            >
+              {editingInput ? "Hide request editor" : "Edit conversation / upload document"}
+            </button>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".txt,.md,.csv,.json,.pdf,.docx"
+                onChange={onFileSelected}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={demo.isSaving || demo.isAnalyzing}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-brand-deep/15 bg-white px-3 py-1.5 text-xs font-semibold text-brand-deep transition hover:border-brand-purple disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Upload file
+              </button>
+              <button
+                type="button"
+                disabled={demo.isAnalyzing || demo.requestText.trim().length < 10}
+                onClick={() => void demo.runAnalysis(demo.requestText)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-brand-purple px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-deep disabled:opacity-45"
+              >
+                {demo.isAnalyzing ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Analysing…
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Analyse with AI
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {editingInput && (
+            <div className="mt-3">
+              <label htmlFor="project-conversation-input" className="sr-only">
+                Client conversation or requirement notes
+              </label>
+              <textarea
+                id="project-conversation-input"
+                rows={4}
+                value={demo.requestText}
+                onChange={(e) => demo.setRequestText(e.target.value)}
+                placeholder="Paste client emails, meeting notes, or review extracted document text before clicking Analyse with AI..."
+                className="w-full resize-y rounded-xl border border-brand-deep/15 bg-brand-bg/50 p-3 text-sm text-brand-deep outline-none transition focus:border-brand-purple focus:ring-4 focus:ring-brand-violet/25"
+              />
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }
