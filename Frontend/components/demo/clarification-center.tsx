@@ -24,7 +24,7 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
   };
 
   return (
-    <section aria-labelledby="clarify-heading" className="rounded-3xl border border-brand-deep/10 bg-white p-6 shadow-sm md:p-7">
+    <section aria-labelledby="clarify-heading" className="rounded-3xl border border-white/25 bg-white/90 p-6 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-7">
       <h3 id="clarify-heading" className="font-heading text-lg font-semibold">
         Clarification center
       </h3>

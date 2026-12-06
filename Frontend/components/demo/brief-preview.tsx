@@ -34,7 +34,7 @@ export function BriefPreview({ items }: { items: DemoRequirement[] }) {
   const pending = items.filter((item) => item.status !== "confirmed");
 
   return (
-    <section aria-labelledby="brief-heading" className="mt-8 rounded-3xl border border-brand-deep/10 bg-white p-6 shadow-sm md:p-10">
+    <section aria-labelledby="brief-heading" className="mt-8 rounded-3xl border border-white/25 bg-white/90 p-6 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-10">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-deep/10 pb-6">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-purple">Project brief preview</p>

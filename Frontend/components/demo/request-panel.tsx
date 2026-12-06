@@ -13,7 +13,7 @@ export function RequestPanel({ selected }: { selected: DemoRequirement }) {
   const index = phrase ? SAMPLE_CLIENT_REQUEST.indexOf(phrase) : -1;
 
   return (
-    <section aria-labelledby="request-heading" className="rounded-3xl border border-brand-deep/10 bg-white p-6 shadow-sm md:p-7">
+    <section aria-labelledby="request-heading" className="rounded-3xl border border-white/25 bg-white/90 p-6 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-7">
       <div className="flex items-center justify-between">
         <h3 id="request-heading" className="font-heading text-lg font-semibold">
           Original client request

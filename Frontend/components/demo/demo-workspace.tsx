@@ -12,15 +12,15 @@ export function DemoWorkspace() {
 
   return (
     <section id="demo" aria-labelledby="demo-heading" className="relative px-6 py-28 md:px-12 lg:px-24">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-brand-violet/40 to-transparent" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
 
       <div className="mx-auto max-w-7xl">
         <div className="max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-purple">Live demo</p>
-          <h2 id="demo-heading" className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight">
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-lime">Live demo</p>
+          <h2 id="demo-heading" className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-white drop-shadow-[0_4px_24px_rgba(22,11,44,0.55)]">
             Experience clarity in action.
           </h2>
-          <p className="mt-6 max-w-2xl text-base leading-relaxed text-brand-deep/70 md:text-lg">
+          <p className="mt-6 max-w-2xl text-base leading-relaxed text-white/85 md:text-lg">
             See how a simple client request becomes a structured, evidence-backed project brief.
           </p>
         </div>
@@ -47,13 +47,13 @@ export function DemoWorkspace() {
 
 function Stat({ label, value, tone }: { label: string; value: number; tone: "confirmed" | "unclear" | "missing" }) {
   const styles = {
-    confirmed: "text-status-confirmed bg-status-confirmed/10",
-    unclear: "text-[#A16207] bg-status-unclear/15",
-    missing: "text-status-missing bg-status-missing/10",
+    confirmed: "text-status-confirmed border-status-confirmed/25 bg-white/90",
+    unclear: "text-[#A16207] border-status-unclear/35 bg-white/90",
+    missing: "text-status-missing border-status-missing/25 bg-white/90",
   }[tone];
 
   return (
-    <div className={cn("rounded-2xl p-4 md:p-6", styles)}>
+    <div className={cn("rounded-2xl border p-4 shadow-[0_18px_40px_-24px_rgba(22,11,44,0.5)] backdrop-blur-md md:p-6", styles)}>
       <p className="text-xs font-semibold uppercase tracking-wider md:text-sm">{label}</p>
       <p className="mt-1 font-heading text-3xl font-bold md:text-4xl" aria-live="polite">
         {value}

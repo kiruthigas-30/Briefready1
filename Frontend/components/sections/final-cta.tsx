@@ -8,8 +8,8 @@ export function FinalCta() {
   const { openAuth } = useAuthModal();
 
   return (
-    <section className="relative isolate overflow-hidden bg-brand-deep px-6 py-32 text-white md:px-12">
-      <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_50%_100%,rgba(253,230,138,0.22),transparent_60%),radial-gradient(ellipse_at_20%_0%,rgba(109,40,217,0.45),transparent_55%)]" />
+    <section className="relative isolate overflow-hidden bg-gradient-to-b from-transparent via-brand-deep/30 to-brand-deep/65 px-6 py-32 text-white md:px-12">
+      <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_50%_100%,rgba(253,230,138,0.22),transparent_60%),radial-gradient(ellipse_at_20%_0%,rgba(109,40,217,0.4),transparent_55%)]" />
       <AmbientCanvas density={0.00002} colours={["#A78BFA", "#B6F34A"]} className="absolute inset-0 -z-10 h-full w-full opacity-50" />
 
       <div className="relative mx-auto max-w-3xl text-center">

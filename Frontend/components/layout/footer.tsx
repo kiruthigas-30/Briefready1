@@ -8,7 +8,7 @@ export function Footer() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="border-t border-brand-deep/10 bg-brand-deep px-6 py-16 text-white md:px-12 lg:px-24">
+    <footer className="border-t border-white/15 bg-brand-deep/65 px-6 py-16 text-white backdrop-blur-sm md:px-12 lg:px-24">
       <div className="mx-auto grid max-w-7xl gap-12 md:grid-cols-[1.4fr_1fr_1fr]">
         <div className="space-y-4">
           <BriefReadyLogo />

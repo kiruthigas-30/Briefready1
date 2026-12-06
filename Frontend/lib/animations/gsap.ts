@@ -1,10 +1,11 @@
 "use client";
 
 import { gsap } from "gsap";
+import { ScrollToPlugin } from "gsap/ScrollToPlugin";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 
 // Central GSAP registration. All scroll-driven animation imports go through here
-// so the plugin is registered exactly once.
-gsap.registerPlugin(ScrollTrigger);
+// so the plugins are registered exactly once.
+gsap.registerPlugin(ScrollTrigger, ScrollToPlugin);
 
-export { gsap, ScrollTrigger };
+export { gsap, ScrollToPlugin, ScrollTrigger };

@@ -2,7 +2,7 @@
 
 import { useRef, type ReactNode } from "react";
 import { useGSAP } from "@gsap/react";
-import { gsap } from "@/lib/animations/gsap";
+import { gsap, ScrollTrigger } from "@/lib/animations/gsap";
 import { prefersReducedMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
@@ -178,14 +178,37 @@ export function Features() {
   useGSAP(
     () => {
       if (prefersReducedMotion()) return;
-      gsap.from(".feature-card", {
-        opacity: 0,
-        y: 56,
-        duration: 0.9,
-        ease: "power3.out",
-        stagger: 0.12,
-        scrollTrigger: { trigger: ref.current, start: "top 75%" },
+      const cards = gsap.utils.toArray<HTMLElement>(".feature-card", ref.current);
+      if (cards.length === 0) return;
+
+      let played = false;
+      const reveal = () => {
+        if (played) return;
+        played = true;
+        gsap.to(cards, {
+          opacity: 1,
+          y: 0,
+          duration: 0.9,
+          ease: "power3.out",
+          stagger: 0.12,
+          overwrite: "auto",
+        });
+      };
+
+      gsap.set(cards, { opacity: 0, y: 56 });
+
+      ScrollTrigger.create({
+        trigger: ref.current,
+        start: "top 85%",
+        end: "bottom 10%",
+        onEnter: reveal,
+        onEnterBack: reveal,
       });
+
+      const rect = ref.current?.getBoundingClientRect();
+      if (rect && rect.top <= window.innerHeight * 0.85 && rect.bottom >= 0) {
+        reveal();
+      }
     },
     { scope: ref },
   );
@@ -194,11 +217,11 @@ export function Features() {
     <section id="features" ref={ref} className="relative px-6 py-28 md:px-12 lg:px-24">
       <div className="mx-auto max-w-7xl">
         <div className="max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-purple">Features</p>
-          <h2 className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight">
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-lime">Features</p>
+          <h2 className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-white drop-shadow-[0_4px_24px_rgba(22,11,44,0.55)]">
             Not just AI-generated briefs. Intelligent requirement understanding.
           </h2>
-          <p className="mt-6 max-w-2xl text-base leading-relaxed text-brand-deep/70 md:text-lg">
+          <p className="mt-6 max-w-2xl text-base leading-relaxed text-white/85 md:text-lg">
             BriefReady goes beyond summarizing client messages. It identifies what is clear, exposes what is uncertain and
             helps teams make informed project decisions.
           </p>
@@ -209,7 +232,7 @@ export function Features() {
             <article
               key={feature.title}
               className={cn(
-                "feature-card group relative overflow-hidden rounded-3xl border border-brand-deep/10 bg-white p-7 shadow-[0_24px_50px_-34px_rgba(22,11,44,0.35)] transition duration-500 hover:-translate-y-1 hover:shadow-[0_30px_60px_-30px_rgba(109,40,217,0.35)]",
+                "feature-card group relative overflow-hidden rounded-3xl border border-white/25 bg-white/90 p-7 text-brand-deep shadow-[0_24px_50px_-30px_rgba(22,11,44,0.55)] backdrop-blur-md transition duration-500 hover:-translate-y-1 hover:shadow-[0_30px_60px_-30px_rgba(109,40,217,0.45)]",
                 feature.wide && "lg:col-span-2",
                 index % 2 === 1 && "md:translate-y-6 lg:translate-y-0",
               )}
