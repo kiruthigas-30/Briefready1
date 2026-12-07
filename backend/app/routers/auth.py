@@ -6,6 +6,7 @@ import jwt
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.core.config import Settings, get_settings
+from app.core.permissions import is_client_role, is_freelancer_role
 from app.core.dependencies import (
     bearer_scheme,
     enforce_rate_limit,
@@ -127,6 +128,17 @@ async def register(payload: RegisterRequest, db: AsyncDatabase = Depends(get_db)
 async def login(payload: LoginRequest, response: Response, db: AsyncDatabase = Depends(get_db)):
     current_settings = get_settings()
     user, access_token, access_exp, raw_refresh, refresh_exp, expires_in = await authenticate_user(db, payload)
+    user_role = str(user.get("role", ""))
+    if payload.expected_role == "Freelancer" and not is_freelancer_role(user_role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is registered as a Client. Please sign in on the Client login page.",
+        )
+    if payload.expected_role == "Client" and not is_client_role(user_role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is registered as a Freelancer. Please sign in on the Freelancer login page.",
+        )
     _set_auth_cookies(
         response,
         current_settings,

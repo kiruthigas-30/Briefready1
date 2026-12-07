@@ -47,8 +47,31 @@ class Permission(str, Enum):
 
 _ALL_PERMISSIONS = frozenset(Permission)
 
+_CLIENT_PERMISSIONS = frozenset(
+    {
+        Permission.PROJECT_READ,
+        Permission.PROJECT_CREATE,
+        Permission.PROJECT_UPDATE,
+        Permission.CONVERSATION_READ,
+        Permission.CONVERSATION_WRITE,
+        Permission.ANALYSIS_READ,
+        Permission.REQUIREMENT_READ,
+        Permission.AMBIGUITY_READ,
+        Permission.CONFLICT_READ,
+        Permission.CLARIFICATION_READ,
+        Permission.CLARIFICATION_CREATE,
+        Permission.CLARIFICATION_ANSWER,
+        Permission.BRIEF_READ,
+        Permission.BRIEF_GENERATE,
+        Permission.BRIEF_EXPORT,
+        Permission.JOB_READ,
+    }
+)
+
 ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
     "Freelancer": _ALL_PERMISSIONS,
+    "Client": _CLIENT_PERMISSIONS,
+    # Legacy roles preserved for existing accounts without silent deletion or reassignment
     "Project Manager": _ALL_PERMISSIONS,
     "Development Team": frozenset(
         {
@@ -74,25 +97,32 @@ ROLE_PERMISSIONS: dict[str, frozenset[Permission]] = {
             Permission.JOB_READ,
         }
     ),
-    "Client / Reviewer": frozenset(
-        {
-            Permission.PROJECT_READ,
-            Permission.PROJECT_CREATE,
-            Permission.CONVERSATION_READ,
-            Permission.CONVERSATION_WRITE,
-            Permission.ANALYSIS_READ,
-            Permission.REQUIREMENT_READ,
-            Permission.AMBIGUITY_READ,
-            Permission.CONFLICT_READ,
-            Permission.CLARIFICATION_READ,
-            Permission.CLARIFICATION_CREATE,
-            Permission.CLARIFICATION_ANSWER,
-            Permission.BRIEF_READ,
-            Permission.BRIEF_EXPORT,
-            Permission.JOB_READ,
-        }
-    ),
+    "Client / Reviewer": _CLIENT_PERMISSIONS,
 }
+
+
+def is_freelancer_role(role: str) -> bool:
+    return role in {"Freelancer", "Project Manager", "Development Team"}
+
+
+def is_client_role(role: str) -> bool:
+    return role in {"Client", "Client / Reviewer"}
+
+
+def require_role(*allowed_roles: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """FastAPI dependency enforcing strict role membership."""
+    allowed = frozenset(allowed_roles)
+
+    async def _role_dependency(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        user_role = str(current_user.get("role", ""))
+        if user_role not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied for role '{user_role}'.",
+            )
+        return current_user
+
+    return _role_dependency
 
 
 def get_permissions_for_role(role: str) -> frozenset[Permission]:

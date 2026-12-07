@@ -1,14 +1,16 @@
 "use client";
 
 import { forwardRef, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, Eye, EyeOff, Loader2, X } from "lucide-react";
-import { ApiRequestError, loginUser, registerUser } from "@/lib/api/auth";
-import { smoothScrollToId } from "@/lib/animations/smooth-scroll";
+import { ApiRequestError, loginUser, registerUser, requestPasswordReset } from "@/lib/api/auth";
 import {
   ROLE_OPTIONS,
+  getDashboardPathForRole,
   loginSchema,
   registerSchema,
   type LoginValues,
@@ -138,10 +140,12 @@ function LoginForm({
   initialNotice?: NoticeState;
 }) {
   const { setAuthenticatedUser, closeAuth } = useAuthModal();
+  const router = useRouter();
   const [notice, setNotice] = useState<NoticeState>(initialNotice ?? null);
   const {
     register,
     handleSubmit,
+    getValues,
     setError,
     setValue,
     formState: { errors, isSubmitting },
@@ -169,7 +173,7 @@ function LoginForm({
       const result = await loginUser(values);
       setAuthenticatedUser(result.user);
       closeAuth();
-      smoothScrollToId("demo");
+      router.push(getDashboardPathForRole(result.user.role));
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.fieldErrors?.email?.[0]) {
@@ -239,12 +243,25 @@ function LoginForm({
           </label>
           <button
             type="button"
-            onClick={() =>
-              setNotice({
-                tone: "info",
-                text: "Password reset is not available yet. Contact support if you need access.",
-              })
-            }
+            onClick={async () => {
+              const email = getValues("email")?.trim();
+              if (!email) {
+                setNotice({
+                  tone: "info",
+                  text: "Enter your email address above first, then click Forgot password.",
+                });
+                return;
+              }
+              try {
+                const res = await requestPasswordReset(email);
+                setNotice({ tone: "success", text: res.message });
+              } catch (err) {
+                setNotice({
+                  tone: "error",
+                  text: err instanceof ApiRequestError ? err.message : "Unable to request password reset.",
+                });
+              }
+            }}
             className="font-medium text-brand-purple underline-offset-4 hover:underline"
           >
             Forgot password?
@@ -289,6 +306,15 @@ function LoginForm({
           Create your account.
         </button>
       </p>
+      <div className="mt-3 flex items-center justify-center gap-3 text-xs text-brand-deep/60">
+        <Link href="/freelancer/login" onClick={closeAuth} className="font-medium text-brand-purple hover:underline">
+          Freelancer Login
+        </Link>
+        <span aria-hidden="true">·</span>
+        <Link href="/client/login" onClick={closeAuth} className="font-medium text-brand-purple hover:underline">
+          Client Login
+        </Link>
+      </div>
     </>
   );
 }
@@ -300,6 +326,8 @@ function RegisterForm({
   onSwitch: () => void;
   onRegistered: (email: string) => void;
 }) {
+  const { setAuthenticatedUser, closeAuth } = useAuthModal();
+  const router = useRouter();
   const [notice, setNotice] = useState<NoticeState>(null);
   const {
     register,
@@ -327,7 +355,19 @@ function RegisterForm({
     setNotice(null);
     try {
       const result = await registerUser(values);
-      onRegistered(result.user.email);
+      try {
+        const loginRes = await loginUser({
+          email: values.workEmail,
+          password: values.password,
+          remember: false,
+          expectedRole: values.role as "Freelancer" | "Client",
+        });
+        setAuthenticatedUser(loginRes.user);
+        closeAuth();
+        router.push(getDashboardPathForRole(loginRes.user.role));
+      } catch {
+        onRegistered(result.user.email);
+      }
     } catch (error) {
       if (error instanceof ApiRequestError) {
         const fieldMap: Array<[keyof RegisterValues, string | undefined]> = [
@@ -442,7 +482,7 @@ function RegisterForm({
         </motion.div>
 
         <motion.div variants={item}>
-          <Field id="register-role" label="Your role" error={errors.role?.message}>
+          <Field id="register-role" label="User type" error={errors.role?.message}>
             <select
               id="register-role"
               aria-invalid={!!errors.role}
@@ -450,7 +490,7 @@ function RegisterForm({
               className={inputClass}
               {...register("role")}
             >
-              <option value="">Select your role</option>
+              <option value="">Select user type</option>
               {ROLE_OPTIONS.map((role) => (
                 <option key={role} value={role}>
                   {role}

@@ -75,6 +75,7 @@ class Settings(BaseSettings):
         "http://localhost:3001,http://127.0.0.1:3001,"
         "http://localhost:3002,http://127.0.0.1:3002"
     )
+    FRONTEND_URL: str = ""
     TRUST_PROXY_HEADERS: bool = False
     ENABLE_API_DOCS: Optional[bool] = None
 
@@ -98,7 +99,12 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        origins = [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        if self.FRONTEND_URL.strip():
+            fe_url = self.FRONTEND_URL.strip().rstrip("/")
+            if fe_url not in origins:
+                origins.append(fe_url)
+        return origins
 
     @property
     def is_production(self) -> bool:

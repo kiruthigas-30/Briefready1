@@ -5,7 +5,12 @@ import {
   setAccessToken,
   type FieldErrors,
 } from "@/lib/api/client";
-import type { LoginValues, RegisterValues, SafeUser, UserRole } from "@/lib/auth-validation";
+import type {
+  LoginApiValues,
+  RegisterValues,
+  SafeUser,
+  UserRole,
+} from "@/lib/auth-validation";
 
 export { ApiRequestError, type FieldErrors };
 
@@ -42,16 +47,90 @@ export async function registerUser(
   };
 }
 
-export async function loginUser(values: LoginValues): Promise<{ user: SafeUser }> {
+export async function loginUser(values: LoginApiValues): Promise<{ user: SafeUser }> {
   const data = await apiRequest<{ access_token: string; token_type: string; user: BackendUser }>(
     "/auth/login",
     {
       method: "POST",
-      body: JSON.stringify(values),
+      body: JSON.stringify({
+        email: values.email,
+        password: values.password,
+        remember: values.remember,
+        ...(values.expectedRole ? { expected_role: values.expectedRole } : {}),
+      }),
     },
   );
   setAccessToken(data.access_token);
   return { user: mapBackendUser(data.user) };
+}
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return apiRequest<{ ok: boolean; message: string }>("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function updateUserProfile(payload: {
+  full_name?: string;
+  workspace_name?: string;
+}): Promise<SafeUser> {
+  const data = await apiRequest<BackendUser>("/users/me", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return mapBackendUser(data);
+}
+
+export async function changeUserPassword(payload: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return apiRequest<{ ok: boolean; message: string }>("/users/me/password", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export type RoleDashboardPayload = {
+  portal: "freelancer" | "client";
+  user: BackendUser;
+  stats: {
+    total_projects: number;
+    total_briefs: number;
+  };
+  projects: Array<{
+    id: number;
+    project_name: string;
+    project_description: string;
+    project_status: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  briefs: Array<{
+    id: number;
+    project_id: number;
+    project_overview: string;
+    executive_summary: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+  recent_activity: Array<{
+    id: number;
+    title: string;
+    status: string;
+    updated_at: string;
+  }>;
+};
+
+export async function fetchRoleDashboard(
+  portal: "freelancer" | "client",
+): Promise<RoleDashboardPayload> {
+  return apiRequest<RoleDashboardPayload>(`/users/${portal}/dashboard`, {
+    method: "GET",
+    cache: "no-store",
+  });
 }
 
 export async function logoutUser(): Promise<{ ok: boolean; message: string }> {

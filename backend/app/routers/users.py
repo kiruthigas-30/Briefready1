@@ -5,9 +5,9 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from app.core.config import get_settings
 from app.core.dependencies import get_current_user
-from app.core.permissions import get_permissions_for_role
+from app.core.permissions import get_permissions_for_role, require_role
 from app.database.connection import get_db
-from app.database.models import clean_doc, utc_now
+from app.database.models import clean_doc, clean_docs, utc_now
 from app.schemas.auth import GenericAuthResponse
 from app.schemas.user import UserPasswordChangeRequest, UserResponse, UserUpdateRequest
 from app.services.auth_service import change_user_password
@@ -89,3 +89,70 @@ async def update_password(
         ok=True,
         message="Password updated successfully. Please sign in again with your new password.",
     )
+
+
+async def _build_role_dashboard(db: AsyncDatabase, current_user: dict[str, Any], portal: str) -> dict[str, Any]:
+    uid = current_user["id"]
+    projects = clean_docs(
+        await db["projects"].find({"user_id": uid}).sort("updated_at", -1).limit(20).to_list(length=20)
+    )
+    project_ids = [p["id"] for p in projects]
+    briefs: list[dict[str, Any]] = []
+    if project_ids:
+        briefs = clean_docs(
+            await db["project_briefs"]
+            .find({"project_id": {"$in": project_ids}})
+            .sort("updated_at", -1)
+            .limit(10)
+            .to_list(length=10)
+        )
+    total_projects = await db["projects"].count_documents({"user_id": uid})
+    total_briefs = (
+        await db["project_briefs"].count_documents({"project_id": {"$in": project_ids}})
+        if project_ids
+        else 0
+    )
+    recent_activity = [
+        {
+            "id": p["id"],
+            "title": p.get("project_name", "Untitled Project"),
+            "status": p.get("project_status", "draft"),
+            "updated_at": p.get("updated_at"),
+        }
+        for p in projects[:5]
+    ]
+    return {
+        "portal": portal,
+        "user": UserResponse.model_validate(current_user),
+        "stats": {
+            "total_projects": total_projects,
+            "total_briefs": total_briefs,
+        },
+        "projects": projects,
+        "briefs": briefs,
+        "recent_activity": recent_activity,
+    }
+
+
+@router.get(
+    "/freelancer/dashboard",
+    summary="Get Freelancer dashboard overview (Freelancer role required)",
+    responses={403: {"description": "Freelancer role required"}},
+)
+async def get_freelancer_dashboard(
+    current_user: dict[str, Any] = Depends(require_role("Freelancer", "Project Manager", "Development Team")),
+    db: AsyncDatabase = Depends(get_db),
+):
+    return await _build_role_dashboard(db, current_user, "freelancer")
+
+
+@router.get(
+    "/client/dashboard",
+    summary="Get Client dashboard overview (Client role required)",
+    responses={403: {"description": "Client role required"}},
+)
+async def get_client_dashboard(
+    current_user: dict[str, Any] = Depends(require_role("Client", "Client / Reviewer")),
+    db: AsyncDatabase = Depends(get_db),
+):
+    return await _build_role_dashboard(db, current_user, "client")

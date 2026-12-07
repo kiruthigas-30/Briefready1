@@ -66,6 +66,9 @@ export function AuthModalProvider({ children }: { children: ReactNode }) {
     try {
       await logoutUser();
       setUser(null);
+      if (typeof window !== "undefined" && window.location.pathname.includes("/dashboard")) {
+        window.location.href = "/";
+      }
     } catch {
       setUser(null);
     } finally {

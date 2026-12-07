@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import { Menu, X } from "lucide-react";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import { BriefReadyLogo } from "@/components/ui/logo";
 import { useActiveSection } from "@/hooks/use-active-section";
+import { getDashboardPathForRole, isClientRole } from "@/lib/auth-validation";
 import { NAV_ITEMS, NAV_SECTION_IDS } from "@/lib/nav";
 import { cn } from "@/lib/utils";
 
@@ -13,7 +16,11 @@ export function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const active = useActiveSection(NAV_SECTION_IDS);
+  const pathname = usePathname();
+  const isSubPage = pathname !== "/";
   const { openAuth, user, isLoggingOut, logout } = useAuthModal();
+  const dashboardHref = user ? getDashboardPathForRole(user.role) : "/freelancer/dashboard";
+  const dashboardLabel = user && isClientRole(user.role) ? "Client Dashboard" : "Freelancer Dashboard";
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 48);
@@ -33,26 +40,30 @@ export function Navbar() {
         aria-label="Primary"
         className={cn(
           "mx-auto flex max-w-7xl items-center justify-between gap-6 rounded-full px-4 py-2.5 transition-all duration-500 lg:px-6",
-          scrolled
+          scrolled || isSubPage
             ? "border border-brand-deep/10 bg-white/85 text-brand-deep shadow-lg backdrop-blur-xl"
             : "border border-transparent text-white",
         )}
       >
-        <a href="#home" className="flex items-center" aria-label="BriefReady home">
+        <Link href="/#home" className="flex items-center" aria-label="BriefReady home">
           <BriefReadyLogo />
-        </a>
+        </Link>
 
         <ul className="hidden items-center gap-1 md:flex">
           {NAV_ITEMS.map((item) => {
-            const isActive = active === item.id;
+            const isActive = !isSubPage && active === item.id;
             return (
               <li key={item.id}>
-                <a
-                  href={item.href}
+                <Link
+                  href={isSubPage ? `/${item.href}` : item.href}
                   aria-current={isActive ? "location" : undefined}
                   className={cn(
                     "relative block rounded-full px-4 py-2 text-sm font-medium transition",
-                    isActive ? (scrolled ? "text-brand-purple" : "text-white") : "opacity-70 hover:opacity-100",
+                    isActive
+                      ? scrolled || isSubPage
+                        ? "text-brand-purple"
+                        : "text-white"
+                      : "opacity-70 hover:opacity-100",
                   )}
                 >
                   {item.label}
@@ -63,7 +74,7 @@ export function Navbar() {
                       transition={{ type: "spring", stiffness: 380, damping: 32 }}
                     />
                   )}
-                </a>
+                </Link>
               </li>
             );
           })}
@@ -72,7 +83,13 @@ export function Navbar() {
         <div className="hidden items-center gap-2 md:flex">
           {user ? (
             <>
-              <span className="max-w-[180px] truncate px-3 py-2 text-sm font-medium opacity-85" title={user.email}>
+              <Link
+                href={dashboardHref}
+                className="rounded-full bg-brand-lime px-4 py-2 text-sm font-semibold text-brand-deep shadow-[0_0_20px_-6px_rgba(182,243,74,0.7)] transition hover:-translate-y-0.5"
+              >
+                {dashboardLabel}
+              </Link>
+              <span className="max-w-[140px] truncate px-2 py-2 text-sm font-medium opacity-85" title={user.email}>
                 {user.fullName}
               </span>
               <button
@@ -81,7 +98,7 @@ export function Navbar() {
                 onClick={() => void logout()}
                 className={cn(
                   "rounded-full px-4 py-2 text-sm font-semibold transition disabled:opacity-60",
-                  scrolled
+                  scrolled || isSubPage
                     ? "border border-brand-deep/15 text-brand-deep hover:bg-brand-bg"
                     : "border border-white/25 text-white hover:bg-white/10",
                 )}
@@ -91,13 +108,18 @@ export function Navbar() {
             </>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => openAuth("login")}
-                className="rounded-full px-4 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
+              <Link
+                href="/freelancer/login"
+                className="rounded-full px-3.5 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
               >
-                Login
-              </button>
+                Freelancer Login
+              </Link>
+              <Link
+                href="/client/login"
+                className="rounded-full px-3.5 py-2 text-sm font-medium opacity-80 transition hover:opacity-100"
+              >
+                Client Login
+              </Link>
               <button
                 type="button"
                 onClick={() => openAuth("register")}
@@ -150,12 +172,16 @@ export function Navbar() {
                 </motion.li>
               ))}
             </ul>
-            <div className="mt-10 flex gap-3">
+            <div className="mt-10 flex flex-col gap-3">
               {user ? (
-                <>
-                  <span className="flex flex-1 items-center truncate rounded-full border border-white/15 px-4 py-3 text-sm font-medium text-white/85">
-                    {user.fullName}
-                  </span>
+                <div className="flex gap-3">
+                  <Link
+                    href={dashboardHref}
+                    onClick={() => setMenuOpen(false)}
+                    className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-center text-sm font-semibold text-brand-deep"
+                  >
+                    {dashboardLabel}
+                  </Link>
                   <button
                     type="button"
                     disabled={isLoggingOut}
@@ -163,24 +189,33 @@ export function Navbar() {
                       setMenuOpen(false);
                       void logout();
                     }}
-                    className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep disabled:opacity-60"
+                    className="flex-1 rounded-full border border-white/25 px-5 py-3 text-sm font-semibold disabled:opacity-60"
                   >
                     {isLoggingOut ? "Signing out…" : "Logout"}
                   </button>
-                </>
+                </div>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => openFromMenu("login")}
-                    className="flex-1 rounded-full border border-white/25 px-5 py-3 text-sm font-semibold"
-                  >
-                    Login
-                  </button>
+                  <div className="flex gap-3">
+                    <Link
+                      href="/freelancer/login"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex-1 rounded-full border border-white/25 px-4 py-3 text-center text-sm font-semibold"
+                    >
+                      Freelancer Login
+                    </Link>
+                    <Link
+                      href="/client/login"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex-1 rounded-full border border-white/25 px-4 py-3 text-center text-sm font-semibold"
+                    >
+                      Client Login
+                    </Link>
+                  </div>
                   <button
                     type="button"
                     onClick={() => openFromMenu("register")}
-                    className="flex-1 rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep"
+                    className="w-full rounded-full bg-brand-lime px-5 py-3 text-sm font-semibold text-brand-deep"
                   >
                     Get Started
                   </button>

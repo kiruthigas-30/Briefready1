@@ -5,9 +5,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field, model
 
 RoleOption = Literal[
     "Freelancer",
-    "Project Manager",
-    "Development Team",
-    "Client / Reviewer",
+    "Client",
 ]
 
 

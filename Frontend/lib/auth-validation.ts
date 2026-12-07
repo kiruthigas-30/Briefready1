@@ -2,12 +2,22 @@ import { z } from "zod";
 
 export const ROLE_OPTIONS = [
   "Freelancer",
-  "Project Manager",
-  "Development Team",
-  "Client / Reviewer",
+  "Client",
 ] as const;
 
 export type UserRole = (typeof ROLE_OPTIONS)[number];
+
+export function isFreelancerRole(role: string): boolean {
+  return role === "Freelancer" || role === "Project Manager" || role === "Development Team";
+}
+
+export function isClientRole(role: string): boolean {
+  return role === "Client" || role === "Client / Reviewer";
+}
+
+export function getDashboardPathForRole(role: string): "/freelancer/dashboard" | "/client/dashboard" {
+  return isClientRole(role) ? "/client/dashboard" : "/freelancer/dashboard";
+}
 
 export const loginSchema = z.object({
   email: z
@@ -21,6 +31,7 @@ export const loginSchema = z.object({
 
 export const loginApiSchema = loginSchema.extend({
   remember: z.boolean().optional().default(false),
+  expectedRole: z.enum(ROLE_OPTIONS).optional(),
 });
 
 export const registerSchema = z
@@ -46,6 +57,7 @@ export const registerSchema = z
   });
 
 export type LoginValues = z.infer<typeof loginSchema>;
+export type LoginApiValues = LoginValues & { expectedRole?: UserRole };
 export type RegisterValues = z.infer<typeof registerSchema>;
 
 export type SafeUser = {

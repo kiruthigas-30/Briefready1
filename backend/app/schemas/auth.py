@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import AliasChoices, BaseModel, EmailStr, Field, model_validator
 
@@ -41,6 +41,10 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     remember: bool = False
+    expected_role: Optional[RoleOption] = Field(
+        default=None,
+        validation_alias=AliasChoices("expected_role", "expectedRole"),
+    )
 
 
 class AuthTokenResponse(BaseModel):
