@@ -17,6 +17,7 @@ from app.schemas.brief import (
     RegenerateBriefSectionRequest,
 )
 from app.services.activity_service import record_activity
+from app.services.email_service import send_project_notification_email_async
 from app.services.brief_service import (
     approve_project_brief,
     compare_brief_versions,
@@ -41,17 +42,30 @@ router = APIRouter(tags=["Project Briefs"])
 )
 async def generate_brief(
     project_id: int,
+    background_tasks: BackgroundTasks,
     preserve_manual_edits: bool = Query(default=True),
     current_user: dict[str, Any] = Depends(require_permission(Permission.BRIEF_GENERATE)),
     db: AsyncDatabase = Depends(get_db),
 ):
     project = await get_owned_project(project_id, current_user, db, Permission.BRIEF_GENERATE)
-    return await generate_project_brief(
+    brief = await generate_project_brief(
         db,
         project,
         preserve_manual_edits=preserve_manual_edits,
         actor_user_id=current_user["id"],
     )
+    if current_user.get("email"):
+        background_tasks.add_task(
+            send_project_notification_email_async,
+            current_user["email"],
+            current_user.get("full_name") or "there",
+            event_type="brief_generated",
+            project_name=project["project_name"],
+            project_id=project["id"],
+            role=str(current_user.get("role") or "Freelancer"),
+            summary=brief.get("executive_summary") or brief.get("project_overview") or "",
+        )
+    return brief
 
 
 @router.post(

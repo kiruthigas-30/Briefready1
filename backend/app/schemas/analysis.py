@@ -121,12 +121,20 @@ class ConflictUpdateRequest(BaseModel):
 
 class ResolveIssueRequest(BaseModel):
     resolution_note: Optional[str] = Field(default=None, max_length=1000)
+    update_linked_requirement: bool = True
+    confirm_requirement: bool = True
 
 
 class ClarificationCreateRequest(BaseModel):
     requirement_id: Optional[int] = None
     question: str = Field(min_length=5, max_length=2000)
     reason: str = Field(default="", max_length=2000)
+
+
+class ClarificationUpdateRequest(BaseModel):
+    requirement_id: Optional[int] = None
+    question: Optional[str] = Field(default=None, min_length=5, max_length=2000)
+    reason: Optional[str] = Field(default=None, max_length=2000)
 
 
 class ClarificationAnswerRequest(BaseModel):

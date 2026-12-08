@@ -1,6 +1,6 @@
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from pymongo import ASCENDING, DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
@@ -28,6 +28,7 @@ from app.schemas.project import (
     ProjectUpdate,
 )
 from app.services.activity_service import record_activity
+from app.services.email_service import send_project_notification_email_async
 from app.services.file_service import delete_stored_files_async
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
@@ -36,6 +37,7 @@ router = APIRouter(prefix="/projects", tags=["Projects"])
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     payload: ProjectCreate,
+    background_tasks: BackgroundTasks,
     current_user: dict[str, Any] = Depends(require_permission(Permission.PROJECT_CREATE)),
     db: AsyncDatabase = Depends(get_db),
 ):
@@ -84,6 +86,17 @@ async def create_project(
         entity_id=created["id"],
         summary=f"Created project '{created['project_name']}'",
     )
+    if current_user.get("email"):
+        background_tasks.add_task(
+            send_project_notification_email_async,
+            current_user["email"],
+            current_user.get("full_name") or "there",
+            event_type="project_created",
+            project_name=created["project_name"],
+            project_id=created["id"],
+            role=str(current_user.get("role") or "Freelancer"),
+            summary=created.get("project_description") or "",
+        )
     return created
 
 

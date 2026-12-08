@@ -24,6 +24,7 @@ import {
   createRequirement,
   deleteProject,
   deleteRequirement,
+  deleteUploadedFile,
   exportProjectBrief,
   generateProjectBrief,
   getAnalysisHistory,
@@ -33,6 +34,7 @@ import {
   getWorkspaceDashboard,
   listBriefVersions,
   listConversations,
+  listProjectFiles,
   listProjects,
   previewAnalysis,
   regenerateBriefSection,
@@ -43,6 +45,7 @@ import {
   triggerAnalysis,
   unarchiveProject,
   updateAmbiguityStatus,
+  updateClarification,
   updateConflictStatus,
   updateProject,
   updateProjectBrief,
@@ -67,6 +70,7 @@ import {
   type RequirementPriority,
   type RequirementRecord,
   type RequirementStatus,
+  type UploadedFileRecord,
   type WorkspaceDashboardRecord,
 } from "@/lib/api/workspace";
 import {
@@ -92,6 +96,11 @@ export type DemoRequirement = Requirement & {
   priority?: "high" | "medium" | "low";
   confidenceScore?: number;
   acceptanceCriteria?: string[];
+  originalStatement?: string | null;
+  evidenceSource?: string | null;
+  classificationReason?: string | null;
+  recommendedClarificationQuestion?: string | null;
+  changeHistory?: Array<Record<string, unknown>>;
   manuallyEdited?: boolean;
   duplicateWarning?: string | null;
   changeHistoryCount?: number;
@@ -107,6 +116,7 @@ export type DemoQuestion = {
   answer?: string | null;
   status?: "pending" | "answered" | "confirmed";
   contradictionWarning?: string | null;
+  history?: Array<Record<string, unknown>>;
   backendId?: number;
 };
 
@@ -133,6 +143,9 @@ function mapBackendStatus(status: RequirementRecord["status"]): {
   if (status === "confirmed" || status === "validated") {
     return { status: "confirmed", pendingReview: false };
   }
+  if (status === "assumption") {
+    return { status: "assumption", pendingReview: false };
+  }
   if (status === "pending_review") {
     return { status: "unclear", pendingReview: true };
   }
@@ -140,6 +153,86 @@ function mapBackendStatus(status: RequirementRecord["status"]): {
     return { status: "missing", pendingReview: false };
   }
   return { status: "unclear", pendingReview: false };
+}
+
+const ALLOWED_UPLOAD_EXTENSIONS = [".txt", ".md", ".csv", ".json", ".pdf", ".docx", ".xlsx"] as const;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+function validateClientFile(file: File): string | null {
+  const name = file.name?.trim() || "";
+  if (!name) return "Selected file must have a valid filename.";
+  const dotIdx = name.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? name.slice(dotIdx).toLowerCase() : "";
+  if (!(ALLOWED_UPLOAD_EXTENSIONS as readonly string[]).includes(ext)) {
+    return `Unsupported file type '${ext || "unknown"}'. Allowed: ${ALLOWED_UPLOAD_EXTENSIONS.join(", ")}.`;
+  }
+  if (file.size <= 0) return "Selected file is empty.";
+  if (file.size > MAX_UPLOAD_BYTES) return "File exceeds the 5.0 MB size limit.";
+  return null;
+}
+
+function computeLiveQualityMetrics(
+  requirements: RequirementRecord[],
+  ambiguities: AmbiguityRecord[],
+  conflicts: ConflictRecord[],
+  baseMetrics: QualityMetrics | null,
+): QualityMetrics | null {
+  if (requirements.length === 0) return baseMetrics;
+  const total = Math.max(1, requirements.length);
+  const confirmed = requirements.filter((r) => r.status === "confirmed" || r.status === "validated").length;
+  const unclear = requirements.filter((r) => r.status === "unclear" || r.status === "pending_review").length;
+  const missing = requirements.filter((r) => r.status === "missing").length;
+  const assumptions = requirements.filter((r) => r.status === "assumption").length;
+  const withCriteria = requirements.filter((r) => (r.acceptance_criteria?.length ?? 0) > 0).length;
+  const openAmbiguities = ambiguities.filter((a) => a.resolution_status === "open").length;
+  const openConflicts = conflicts.filter((c) => c.resolution_status === "open").length;
+
+  const clarity_score = Number(
+    Math.max(0.15, Math.min(1, 1 - openAmbiguities * 0.12 - unclear * 0.08)).toFixed(2),
+  );
+  const completeness_score = Number(
+    Math.max(
+      0.15,
+      Math.min(1, (confirmed / total) * (1 - Math.min(0.5, (missing + assumptions * 0.5) * 0.1))),
+    ).toFixed(2),
+  );
+  const testability_score = Number(
+    Math.max(0.2, Math.min(1, (confirmed + withCriteria * 0.5) / total)).toFixed(2),
+  );
+
+  const improvement_actions: string[] = [];
+  if (openAmbiguities > 0 || unclear > 0) {
+    improvement_actions.push("Resolve open ambiguities and replace vague wording with measurable SLAs.");
+  }
+  if (missing > 0) {
+    improvement_actions.push("Answer clarification questions for missing gateways, roles, budget, or dates.");
+  }
+  if (assumptions > 0) {
+    improvement_actions.push("Confirm or reject inferred AI assumptions with the client.");
+  }
+  if (withCriteria < requirements.length) {
+    improvement_actions.push("Add explicit acceptance criteria to requirements before generating the brief.");
+  }
+  if (openConflicts > 0) {
+    improvement_actions.push("Resolve conflicting client statements before locking implementation scope.");
+  }
+  if (improvement_actions.length === 0) {
+    improvement_actions.push("All requirements are confirmed and ready for brief sign-off.");
+  }
+
+  return {
+    ...(baseMetrics ?? {}),
+    clarity_score,
+    completeness_score,
+    testability_score,
+    clarity_explanation: `Calculated from ${openAmbiguities} open ambiguity item(s) and ${unclear} unclear requirement(s) across ${requirements.length} total.`,
+    completeness_explanation: `${confirmed} of ${requirements.length} requirement(s) confirmed; ${missing} missing area(s) and ${assumptions} assumption(s).`,
+    testability_explanation: `${confirmed} confirmed requirement(s) and ${withCriteria} with verifiable acceptance criteria.`,
+    improvement_actions,
+    ambiguity_count: openAmbiguities,
+    conflict_count: openConflicts,
+    missing_count: missing,
+  };
 }
 
 export function useDemoState() {
@@ -187,6 +280,14 @@ export function useDemoState() {
   const [projectActivity, setProjectActivity] = useState<ActivityLogRecord[]>([]);
   const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
   const [projectMembers, setProjectMembers] = useState<ProjectMemberRecord[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedFileRecord[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [extractedFilePreview, setExtractedFilePreview] = useState<{
+    filename: string;
+    sizeBytes: number;
+    text: string;
+  } | null>(null);
 
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState<boolean>(false);
   const [hasLoadedProjects, setHasLoadedProjects] = useState<boolean>(false);
@@ -242,7 +343,7 @@ export function useDemoState() {
     setBriefDiff(null);
     setPreviewResult(null);
     try {
-      const [analysis, conversations, history, brief, versions, activity, members] = await Promise.all([
+      const [analysis, conversations, history, brief, versions, activity, members, files] = await Promise.all([
         getLatestAnalysis(projectId, controller.signal).catch((err) => {
           if (err instanceof ApiRequestError && err.status === 404) {
             return null;
@@ -260,6 +361,7 @@ export function useDemoState() {
         listBriefVersions(projectId, controller.signal).catch(() => [] as BriefVersionRecord[]),
         getProjectActivity(projectId, 20, controller.signal).catch(() => [] as ActivityLogRecord[]),
         listProjectMembers(projectId, controller.signal).catch(() => [] as ProjectMemberRecord[]),
+        listProjectFiles(projectId, controller.signal).catch(() => [] as UploadedFileRecord[]),
       ]);
 
       if (controller.signal.aborted || !mountedRef.current || epoch !== workspaceEpochRef.current) {
@@ -302,6 +404,10 @@ export function useDemoState() {
       setBriefVersions(versions);
       setProjectActivity(activity);
       setProjectMembers(members);
+      setUploadedFiles(files);
+      setUploadError(null);
+      setUploadProgress(null);
+      setExtractedFilePreview(null);
     } catch (err) {
       if (
         (err instanceof DOMException && err.name === "AbortError") ||
@@ -419,6 +525,10 @@ export function useDemoState() {
       setProjectActivity([]);
       setOrganizations([]);
       setProjectMembers([]);
+      setUploadedFiles([]);
+      setUploadProgress(null);
+      setUploadError(null);
+      setExtractedFilePreview(null);
       setRequestText(SAMPLE_CLIENT_REQUEST);
       setSelectedId(REQUIREMENTS[0].id);
       setWorkspaceError(null);
@@ -531,17 +641,66 @@ export function useDemoState() {
   const handleUploadDocument = useCallback(
     async (file: File) => {
       if (activeProjectId === null) return null;
+      const validationError = validateClientFile(file);
+      if (validationError) {
+        setUploadError(validationError);
+        setWorkspaceError(validationError);
+        return null;
+      }
       setWorkspaceNotice(null);
+      setUploadError(null);
+      setUploadProgress(5);
       return runSavingAction(async () => {
-        const result = await uploadConversationDocument(activeProjectId, file, false);
-        setRequestText(result.extracted_text);
-        setWorkspaceNotice(
-          `Extracted text from "${result.filename}". Review it below and click "Analyse with AI".`,
-        );
-        return result.extracted_text;
+        try {
+          const result = await uploadConversationDocument(
+            activeProjectId,
+            file,
+            true,
+            (pct) => {
+              if (mountedRef.current) setUploadProgress(pct);
+            },
+          );
+          if (!mountedRef.current) return null;
+          setRequestText(result.extracted_text);
+          setExtractedFilePreview({
+            filename: result.filename,
+            sizeBytes: result.size_bytes,
+            text: result.extracted_text,
+          });
+          const files = await listProjectFiles(activeProjectId).catch(() => [] as UploadedFileRecord[]);
+          if (mountedRef.current) {
+            setUploadedFiles(files);
+          }
+          setWorkspaceNotice(
+            `Processed "${result.filename}" (${result.size_bytes} bytes). Review the extracted text and click "Analyse with AI".`,
+          );
+          return result.extracted_text;
+        } catch (err) {
+          if (mountedRef.current) {
+            setUploadError(err instanceof Error ? err.message : "Failed to extract document text.");
+          }
+          throw err;
+        } finally {
+          if (mountedRef.current) {
+            setUploadProgress(null);
+          }
+        }
       }, "Failed to extract document text.");
     },
     [activeProjectId, runSavingAction],
+  );
+
+  const handleDeleteUploadedFile = useCallback(
+    async (fileId: number) => {
+      await runSavingAction(async () => {
+        await deleteUploadedFile(fileId);
+        setUploadedFiles((prev) => prev.filter((f) => f.id !== fileId));
+        setExtractedFilePreview(null);
+        setWorkspaceNotice("Uploaded file removed.");
+        return true;
+      }, "Failed to remove uploaded file.");
+    },
+    [runSavingAction],
   );
 
   const handleRunAnalysis = useCallback(
@@ -703,19 +862,29 @@ export function useDemoState() {
   );
 
   const handleResolveAmbiguity = useCallback(
-    async (ambiguityId: number, action: "resolved" | "dismissed", note?: string) => {
-      await runSavingAction(async () => {
-        const updated =
-          action === "resolved"
-            ? await resolveAmbiguity(ambiguityId, note)
-            : await updateAmbiguityStatus(ambiguityId, "dismissed");
-        setBackendAmbiguities((prev) => prev.map((a) => (a.id === ambiguityId ? updated : a)));
+    async (
+      ambiguityId: number,
+      action: "resolved" | "dismissed",
+      note?: string,
+      options?: { updateLinkedRequirement?: boolean; confirmRequirement?: boolean },
+    ) => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        if (action === "resolved") {
+          await resolveAmbiguity(ambiguityId, note, options);
+          await loadProjectData(activeProjectId);
+        } else {
+          // Dismissal never confirms or alters the linked requirement status.
+          const updated = await updateAmbiguityStatus(ambiguityId, "dismissed");
+          setBackendAmbiguities((prev) => prev.map((a) => (a.id === ambiguityId ? updated : a)));
+        }
         setWorkspaceNotice(`Ambiguity marked ${action}.`);
         void refreshOverview();
         return true;
       }, "Failed to update ambiguity.");
+      return result === true;
     },
-    [refreshOverview, runSavingAction],
+    [activeProjectId, loadProjectData, refreshOverview, runSavingAction],
   );
 
   const handleResolveConflict = useCallback(
@@ -747,6 +916,23 @@ export function useDemoState() {
         setWorkspaceNotice("Clarification question added.");
         return true;
       }, "Failed to add question.");
+      return result === true;
+    },
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleUpdateClarification = useCallback(
+    async (
+      questionId: number,
+      payload: { question?: string; reason?: string; requirement_id?: number | null },
+    ): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        const updated = await updateClarification(questionId, payload);
+        setBackendQuestions((prev) => prev.map((q) => (q.id === questionId ? updated : q)));
+        setWorkspaceNotice("Clarification question updated.");
+        return true;
+      }, "Failed to update clarification question.");
       return result === true;
     },
     [activeProjectId, runSavingAction],
@@ -976,17 +1162,23 @@ export function useDemoState() {
     return backendRequirements.map((req) => {
       const mapped = mapBackendStatus(req.status);
       const linkedQ = backendQuestions.find((q) => q.requirement_id === req.id && q.answer);
+      const origStmt = req.original_statement ?? req.source_reference;
       return {
         id: String(req.id),
         backendId: req.id,
         title: req.requirement_title,
         category: req.category,
         classification: mapped.status,
-        highlight: req.source_reference,
+        highlight: origStmt,
         explanation: req.requirement_description,
-        evidence: req.source_reference
-          ? `Source: "${req.source_reference}"`
+        evidence: origStmt
+          ? `Source: "${origStmt}"`
           : "No direct source quote found in the input.",
+        originalStatement: origStmt,
+        evidenceSource: req.evidence_source ?? (origStmt ? "Original client request" : "Missing from input"),
+        classificationReason: req.classification_reason ?? null,
+        recommendedClarificationQuestion: req.recommended_clarification_question ?? null,
+        changeHistory: req.change_history ?? [],
         status: mapped.status,
         pendingReview: mapped.pendingReview,
         answer: linkedQ?.answer ?? undefined,
@@ -1026,6 +1218,7 @@ export function useDemoState() {
       answer: q.answer,
       status: q.status,
       contradictionWarning: q.contradiction_warning ?? null,
+      history: q.history ?? [],
     }));
   }, [backendQuestions, isAuthenticated, revisions]);
 
@@ -1039,9 +1232,20 @@ export function useDemoState() {
       confirmed: items.filter((item) => item.status === "confirmed").length,
       unclear: items.filter((item) => item.status === "unclear").length,
       missing: items.filter((item) => item.status === "missing").length,
+      assumption: items.filter((item) => item.status === "assumption").length,
     }),
     [items],
   );
+
+  const liveQualityMetrics = useMemo(() => {
+    if (!isAuthenticated) return null;
+    return computeLiveQualityMetrics(
+      backendRequirements,
+      backendAmbiguities,
+      backendConflicts,
+      qualityMetrics,
+    );
+  }, [backendAmbiguities, backendConflicts, backendRequirements, isAuthenticated, qualityMetrics]);
 
   const visibleItems = useMemo(() => {
     const query = reqSearch.trim().toLowerCase();
@@ -1165,12 +1369,19 @@ export function useDemoState() {
     requestText,
     setRequestText,
     uploadDocument: handleUploadDocument,
+    uploadedFiles,
+    deleteUploadedFile: handleDeleteUploadedFile,
+    uploadProgress,
+    uploadError,
+    clearUploadError: () => setUploadError(null),
+    extractedFilePreview,
+    clearExtractedFilePreview: () => setExtractedFilePreview(null),
     runAnalysis: handleRunAnalysis,
     analysisMode,
     setAnalysisMode,
     previewResult,
     clearPreviewResult: () => setPreviewResult(null),
-    qualityMetrics,
+    qualityMetrics: liveQualityMetrics ?? qualityMetrics,
     analysisSignals,
     items,
     visibleItems,
@@ -1219,6 +1430,7 @@ export function useDemoState() {
     updateRequirementPriority: handleUpdateRequirementPriority,
     deleteRequirement: handleDeleteRequirement,
     addClarification: handleAddClarification,
+    updateClarification: handleUpdateClarification,
     generateBrief: handleGenerateBrief,
     updateBrief: handleUpdateBrief,
     regenerateBriefSection: handleRegenerateBriefSection,

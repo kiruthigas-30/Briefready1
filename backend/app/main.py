@@ -32,6 +32,7 @@ from app.routers import (
     users,
     workspace,
 )
+from app.services.email_service import log_startup_email_status
 from app.services.file_service import cleanup_orphaned_files
 
 _REQUEST_ID_CTX: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
@@ -95,6 +96,7 @@ async def _periodic_cleanup_loop(interval_minutes: int) -> None:
 async def lifespan(app_instance: FastAPI):
     settings = get_settings()
     settings.validate_runtime_settings()
+    log_startup_email_status(settings)
     await asyncio.to_thread(settings.upload_path.mkdir, parents=True, exist_ok=True)
     app_instance.state.mongo_schema_ready = False
     try:

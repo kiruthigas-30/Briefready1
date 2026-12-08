@@ -11,12 +11,14 @@ from app.schemas.analysis import (
     ClarificationAnswerRequest,
     ClarificationCreateRequest,
     ClarificationQuestionResponse,
+    ClarificationUpdateRequest,
 )
 from app.services.clarification_service import (
     answer_clarification,
     create_clarification,
     list_clarifications,
     reopen_clarification,
+    update_clarification,
 )
 
 router = APIRouter(tags=["Clarifications"])
@@ -53,6 +55,36 @@ async def add_project_clarification(
         project,
         payload,
         created_by_user_id=current_user["id"],
+    )
+
+
+@router.put(
+    "/clarifications/{question_id}",
+    response_model=ClarificationQuestionResponse,
+    summary="Edit a clarification question, reason, or linked requirement",
+)
+async def edit_clarification_question(
+    question_id: int,
+    payload: ClarificationUpdateRequest,
+    current_user: dict[str, Any] = Depends(require_permission(Permission.CLARIFICATION_CREATE)),
+    db: AsyncDatabase = Depends(get_db),
+):
+    question = clean_doc(
+        await db["clarification_questions"].find_one({"id": question_id})
+    )
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Clarification question not found.",
+        )
+    await get_owned_project(
+        question["project_id"], current_user, db, Permission.CLARIFICATION_CREATE
+    )
+    return await update_clarification(
+        db,
+        question,
+        payload,
+        edited_by_user_id=current_user["id"],
     )
 
 

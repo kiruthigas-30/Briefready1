@@ -12,7 +12,14 @@ RequirementType = Literal[
     "assumption",
 ]
 RequirementPriority = Literal["high", "medium", "low"]
-RequirementStatus = Literal["confirmed", "unclear", "missing", "pending_review", "validated"]
+RequirementStatus = Literal[
+    "confirmed",
+    "unclear",
+    "missing",
+    "assumption",
+    "pending_review",
+    "validated",
+]
 
 
 class RequirementCreate(BaseModel):
@@ -24,6 +31,10 @@ class RequirementCreate(BaseModel):
     confidence_score: float = Field(default=0.75, ge=0.0, le=1.0)
     status: RequirementStatus = "confirmed"
     source_reference: Optional[str] = Field(default=None, max_length=2000)
+    original_statement: Optional[str] = Field(default=None, max_length=2000)
+    evidence_source: Optional[str] = Field(default=None, max_length=500)
+    classification_reason: Optional[str] = Field(default=None, max_length=2000)
+    recommended_clarification_question: Optional[str] = Field(default=None, max_length=2000)
     acceptance_criteria: list[str] = Field(default_factory=list)
     reject_duplicates: bool = False
 
@@ -36,6 +47,10 @@ class RequirementUpdate(BaseModel):
     priority: Optional[RequirementPriority] = None
     status: Optional[RequirementStatus] = None
     source_reference: Optional[str] = Field(default=None, max_length=2000)
+    original_statement: Optional[str] = Field(default=None, max_length=2000)
+    evidence_source: Optional[str] = Field(default=None, max_length=500)
+    classification_reason: Optional[str] = Field(default=None, max_length=2000)
+    recommended_clarification_question: Optional[str] = Field(default=None, max_length=2000)
     acceptance_criteria: Optional[list[str]] = None
 
 
@@ -51,6 +66,10 @@ class RequirementResponse(BaseModel):
     confidence_score: float
     status: str
     source_reference: Optional[str] = None
+    original_statement: Optional[str] = None
+    evidence_source: Optional[str] = None
+    classification_reason: Optional[str] = None
+    recommended_clarification_question: Optional[str] = None
     acceptance_criteria: list[str] = Field(default_factory=list)
     manually_edited: bool = False
     edited_by_user_id: Optional[int] = None

@@ -6,14 +6,14 @@ import {
   refreshSessionSingleFlight,
   setAccessToken,
   type FieldErrors,
-} from "@/lib/api/client";
+} from "./client.ts";
 import {
   isClientRole,
   isUserRole,
   type LoginApiValues,
   type RegisterValues,
   type SafeUser,
-} from "@/lib/auth-validation";
+} from "../auth-validation.ts";
 
 export { ApiRequestError, type FieldErrors };
 
@@ -45,6 +45,7 @@ function mapBackendUser(raw: BackendUser): SafeUser {
     email: raw.email,
     workspaceName: raw.workspace_name,
     role,
+    emailVerified: Boolean(raw.email_verified),
     createdAt: raw.created_at,
   };
 }
@@ -91,6 +92,39 @@ export async function requestPasswordReset(email: string): Promise<{ message: st
   return apiRequest<{ ok: boolean; message: string }>("/auth/forgot-password", {
     method: "POST",
     body: JSON.stringify({ email }),
+  });
+}
+
+export async function resetPasswordWithToken(payload: {
+  token: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return apiRequest<{ ok: boolean; message: string }>("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({
+      token: payload.token,
+      new_password: payload.newPassword,
+      confirm_password: payload.confirmPassword,
+    }),
+  });
+}
+
+export async function verifyEmailToken(
+  token: string,
+): Promise<{ ok: boolean; message: string }> {
+  return apiRequest<{ ok: boolean; message: string }>("/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function resendVerificationEmail(
+  email?: string,
+): Promise<{ ok: boolean; message: string }> {
+  return apiRequest<{ ok: boolean; message: string }>("/auth/resend-verification", {
+    method: "POST",
+    body: JSON.stringify(email ? { email } : {}),
   });
 }
 

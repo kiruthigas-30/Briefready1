@@ -7,9 +7,12 @@ import {
   CheckCircle2,
   CircleHelp,
   Clock3,
+  History,
+  MessageSquarePlus,
   Pencil,
   Plus,
   Quote,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -21,29 +24,40 @@ const FILTERS: { value: DemoFilter; label: string }[] = [
   { value: "confirmed", label: "Confirmed" },
   { value: "unclear", label: "Unclear" },
   { value: "missing", label: "Missing" },
+  { value: "assumption", label: "Assumptions" },
 ];
 
 const STATUS_META: Record<
   Classification,
-  { label: string; text: string; dot: string; Icon: typeof CheckCircle2 }
+  { label: string; badge: string; text: string; dot: string; Icon: typeof CheckCircle2 }
 > = {
   confirmed: {
     label: "Confirmed",
+    badge: "CONFIRMED",
     text: "text-status-confirmed",
     dot: "bg-status-confirmed",
     Icon: CheckCircle2,
   },
   unclear: {
     label: "Unclear",
+    badge: "UNCLEAR",
     text: "text-[#A16207]",
     dot: "bg-status-unclear",
     Icon: CircleHelp,
   },
   missing: {
     label: "Missing",
+    badge: "MISSING",
     text: "text-status-missing",
     dot: "bg-status-missing",
     Icon: AlertCircle,
+  },
+  assumption: {
+    label: "Assumption",
+    badge: "ASSUMPTION",
+    text: "text-brand-purple",
+    dot: "bg-brand-purple",
+    Icon: Sparkles,
   },
 };
 
@@ -58,12 +72,17 @@ export function RequirementList({ demo }: RequirementListProps) {
   const [newCriteria, setNewCriteria] = useState("");
   const [newPriority, setNewPriority] = useState<"high" | "medium" | "low">("medium");
   const [newCategory, setNewCategory] = useState("Functional");
+  const [resolvingAmbId, setResolvingAmbId] = useState<number | null>(null);
+  const [ambNoteDraft, setAmbNoteDraft] = useState("");
+  const [ambConfirmReq, setAmbConfirmReq] = useState(true);
 
   useEffect(() => {
     setAddingReq(false);
     setNewTitle("");
     setNewDesc("");
     setNewCriteria("");
+    setResolvingAmbId(null);
+    setAmbNoteDraft("");
   }, [demo.activeProjectId, demo.isAuthenticated]);
 
   const submitNewRequirement = async () => {
@@ -107,8 +126,8 @@ export function RequirementList({ demo }: RequirementListProps) {
             </button>
           )}
         </div>
-        <div role="tablist" aria-label="Filter requirements" className="inline-flex rounded-full bg-brand-bg p-1">
-          {FILTERS.map((tab) => {
+        <div role="tablist" aria-label="Filter requirements" className="inline-flex flex-wrap rounded-full bg-brand-bg p-1">
+          {FILTERS.filter((tab) => tab.value !== "assumption" || demo.isAuthenticated).map((tab) => {
             const active = demo.filter === tab.value;
             return (
               <button
@@ -279,40 +298,101 @@ export function RequirementList({ demo }: RequirementListProps) {
               <p className="mt-1 text-brand-deep/75">{conflict.explanation}</p>
             </div>
           ))}
-          {demo.ambiguities.slice(0, 4).map((amb) => (
-            <div
-              key={amb.id}
-              className="rounded-2xl border border-status-unclear/35 bg-status-unclear/10 p-4 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-[#A16207]">
-                  Ambiguity ({amb.resolution_status}) · {amb.severity}
-                </p>
-                {amb.resolution_status === "open" && (
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      disabled={demo.isSaving}
-                      onClick={() => void demo.resolveAmbiguity(amb.id, "resolved")}
-                      className="rounded-full bg-brand-purple px-2.5 py-1 text-[11px] font-semibold text-white"
-                    >
-                      Resolve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={demo.isSaving}
-                      onClick={() => void demo.resolveAmbiguity(amb.id, "dismissed")}
-                      className="rounded-full border border-brand-deep/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-deep"
-                    >
-                      Dismiss
-                    </button>
+          {demo.ambiguities.map((amb) => {
+            const isResolving = resolvingAmbId === amb.id;
+            return (
+              <div
+                key={amb.id}
+                className="rounded-2xl border border-status-unclear/35 bg-status-unclear/10 p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[#A16207]">
+                    Ambiguity ({amb.resolution_status}) · {amb.severity} severity
+                  </p>
+                  {amb.resolution_status === "open" && (
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={demo.isSaving}
+                        onClick={() => {
+                          setResolvingAmbId(isResolving ? null : amb.id);
+                          setAmbNoteDraft(amb.resolution_note ?? "");
+                          setAmbConfirmReq(true);
+                        }}
+                        className="rounded-full bg-brand-purple px-2.5 py-1 text-[11px] font-semibold text-white"
+                      >
+                        {isResolving ? "Cancel" : "Resolve"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={demo.isSaving}
+                        onClick={() => {
+                          setResolvingAmbId(null);
+                          void demo.resolveAmbiguity(amb.id, "dismissed");
+                        }}
+                        className="rounded-full border border-brand-deep/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-deep"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="mt-1.5 font-medium text-brand-deep">&ldquo;{amb.ambiguous_statement}&rdquo;</p>
+                <p className="mt-1 text-brand-deep/75">{amb.explanation}</p>
+                {amb.suggested_clarification && amb.resolution_status === "open" && (
+                  <p className="mt-1 text-[11px] text-brand-purple">
+                    Suggested question: {amb.suggested_clarification}
+                  </p>
+                )}
+
+                {isResolving && amb.resolution_status === "open" && (
+                  <div className="mt-3 space-y-2 rounded-xl bg-white p-3">
+                    <label htmlFor={`amb-note-${amb.id}`} className="block font-semibold text-brand-deep">
+                      Enter missing clarification details
+                    </label>
+                    <textarea
+                      id={`amb-note-${amb.id}`}
+                      rows={2}
+                      value={ambNoteDraft}
+                      onChange={(e) => setAmbNoteDraft(e.target.value)}
+                      placeholder={amb.suggested_clarification || "Specify concrete threshold, date, or decision..."}
+                      className="w-full rounded-lg border border-brand-deep/15 px-3 py-2 text-xs outline-none focus:border-brand-purple"
+                    />
+                    {amb.requirement_id && (
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-brand-deep/75">
+                        <input
+                          type="checkbox"
+                          checked={ambConfirmReq}
+                          onChange={(e) => setAmbConfirmReq(e.target.checked)}
+                          className="rounded border-brand-deep/25 accent-brand-purple"
+                        />
+                        Update linked requirement &amp; confirm status (preserves prior status in history)
+                      </label>
+                    )}
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={demo.isSaving || ambNoteDraft.trim().length < 2}
+                        onClick={async () => {
+                          const ok = await demo.resolveAmbiguity(amb.id, "resolved", ambNoteDraft.trim(), {
+                            updateLinkedRequirement: Boolean(amb.requirement_id),
+                            confirmRequirement: ambConfirmReq,
+                          });
+                          if (ok) {
+                            setResolvingAmbId(null);
+                            setAmbNoteDraft("");
+                          }
+                        }}
+                        className="rounded-full bg-brand-purple px-3.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-45"
+                      >
+                        Save clarification &amp; resolve
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
-              <p className="mt-1 font-medium text-brand-deep">&ldquo;{amb.ambiguous_statement}&rdquo;</p>
-              <p className="mt-1 text-brand-deep/75">{amb.explanation}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>
@@ -344,7 +424,8 @@ function RequirementRow({
       >
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold">{item.title}</span>
-          <span className="mt-0.5 block text-xs text-brand-deep/55">
+          <span className="mt-0.5 block truncate text-xs text-brand-deep/65">{item.explanation}</span>
+          <span className="mt-0.5 block text-[11px] text-brand-deep/55">
             {item.category}
             {item.priority ? ` · ${item.priority} priority` : ""}
             {item.manuallyEdited ? " · Edited" : ""}
@@ -497,13 +578,82 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
         </div>
       )}
 
-      <div className="mt-4 flex gap-3 rounded-xl bg-white p-3.5 text-xs leading-relaxed text-brand-deep/70">
-        <Quote className="mt-0.5 h-4 w-4 shrink-0 text-brand-purple" aria-hidden="true" />
-        <p>
-          <span className="font-semibold text-brand-deep">Evidence: </span>
-          {item.evidence}
-        </p>
+      <div className="mt-4 space-y-2.5 rounded-xl bg-white p-3.5 text-xs leading-relaxed text-brand-deep/80">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brand-deep/10 pb-2">
+          <span className={cn("font-semibold", meta.text)}>
+            Classification: {meta.badge}
+          </span>
+          {item.confidenceScore !== undefined && (
+            <span className="rounded-full bg-brand-bg px-2.5 py-0.5 font-semibold text-brand-deep">
+              Confidence: {Math.round(item.confidenceScore * 100)}%
+            </span>
+          )}
+        </div>
+        {item.classificationReason && (
+          <p>
+            <span className="font-semibold text-brand-deep">Reason for classification: </span>
+            {item.classificationReason}
+          </p>
+        )}
+        <div className="flex gap-2.5">
+          <Quote className="mt-0.5 h-4 w-4 shrink-0 text-brand-purple" aria-hidden="true" />
+          <div className="space-y-1">
+            <p>
+              <span className="font-semibold text-brand-deep">Original client statement: </span>
+              {item.originalStatement ? `"${item.originalStatement}"` : item.evidence}
+            </p>
+            {item.evidenceSource && (
+              <p className="text-[11px] text-brand-deep/60">
+                <span className="font-semibold text-brand-deep/80">Evidence source: </span>
+                {item.evidenceSource}
+              </p>
+            )}
+          </div>
+        </div>
+        {item.recommendedClarificationQuestion && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-brand-bg/70 px-3 py-2">
+            <p>
+              <span className="font-semibold text-brand-purple">Recommended clarification: </span>
+              {item.recommendedClarificationQuestion}
+            </p>
+            {demo.isAuthenticated && item.backendId && (
+              <button
+                type="button"
+                disabled={demo.isSaving}
+                onClick={() =>
+                  void demo.addClarification(
+                    item.recommendedClarificationQuestion!,
+                    item.classificationReason ?? `Clarify '${item.title}'`,
+                    item.backendId,
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-full border border-brand-purple/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-purple hover:bg-brand-violet/10"
+              >
+                <MessageSquarePlus className="h-3 w-3" aria-hidden="true" />
+                Add to clarifications
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {item.changeHistory && item.changeHistory.length > 0 && (
+        <div className="mt-3 rounded-xl bg-white p-3 text-[11px] text-brand-deep/70">
+          <p className="flex items-center gap-1 font-semibold text-brand-deep">
+            <History className="h-3.5 w-3.5 text-brand-purple" aria-hidden="true" />
+            Status &amp; edit history ({item.changeHistory.length})
+          </p>
+          <ul className="mt-1.5 space-y-1">
+            {item.changeHistory.slice(-4).map((entry, idx) => (
+              <li key={idx}>
+                {String(entry.action ?? "updated")}
+                {entry.previous_status ? ` (${String(entry.previous_status)} → ${String(entry.new_status ?? "")})` : ""}
+                {entry.resolution_note ? `: ${String(entry.resolution_note)}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {demo.isAuthenticated && item.backendId && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">

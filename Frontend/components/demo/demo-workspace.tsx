@@ -14,6 +14,7 @@ import {
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import { ClarificationCenter } from "./clarification-center";
 import { BriefPreview } from "./brief-preview";
+import { QualityScoresCard } from "./quality-scores-card";
 import { RequestPanel } from "./request-panel";
 import { RequirementList } from "./requirement-list";
 import { useDemoState } from "./use-demo-state";
@@ -28,6 +29,10 @@ const ROLE_OPTIONS = [
 ];
 
 export function DemoWorkspace() {
+  return <WorkspaceContent showHeader />;
+}
+
+export function WorkspaceContent({ showHeader = true }: { showHeader?: boolean }) {
   const demo = useDemoState();
   const { openAuth } = useAuthModal();
   const [creatingProject, setCreatingProject] = useState(false);
@@ -117,24 +122,35 @@ export function DemoWorkspace() {
   };
 
   return (
-    <section id="demo" aria-labelledby="demo-heading" className="relative px-6 py-28 md:px-12 lg:px-24">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
+    <section
+      id={showHeader ? "demo" : "freelancer-workspace"}
+      aria-labelledby={showHeader ? "demo-heading" : "freelancer-workspace-heading"}
+      className={cn(
+        "relative px-6 md:px-12 lg:px-24",
+        showHeader ? "py-28" : "pb-24 pt-6",
+      )}
+    >
+      {showHeader && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
+      )}
 
       <div className="mx-auto max-w-7xl">
-        <div className="max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-lime">
-            {demo.isAuthenticated ? "Project workspace" : "Live demo"}
-          </p>
-          <h2
-            id="demo-heading"
-            className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-white drop-shadow-[0_4px_24px_rgba(22,11,44,0.55)]"
-          >
-            Experience clarity in action.
-          </h2>
-          <p className="mt-6 max-w-2xl text-base leading-relaxed text-white/85 md:text-lg">
-            See how a simple client request becomes a structured, evidence-backed project brief.
-          </p>
-        </div>
+        {showHeader && (
+          <div className="max-w-3xl">
+            <p className="text-xs font-semibold uppercase tracking-[0.22em] text-brand-lime">
+              {demo.isAuthenticated ? "Project workspace" : "Live demo"}
+            </p>
+            <h2
+              id="demo-heading"
+              className="mt-4 font-heading text-[clamp(2.25rem,4.5vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-white drop-shadow-[0_4px_24px_rgba(22,11,44,0.55)]"
+            >
+              Experience clarity in action.
+            </h2>
+            <p className="mt-6 max-w-2xl text-base leading-relaxed text-white/85 md:text-lg">
+              See how a simple client request becomes a structured, evidence-backed project brief.
+            </p>
+          </div>
+        )}
 
         {demo.isAuthenticated ? (
           <div className="mt-8 rounded-2xl border border-white/25 bg-white/90 p-4 text-brand-deep shadow-[0_24px_50px_-28px_rgba(22,11,44,0.55)] backdrop-blur-md md:p-5">
@@ -659,10 +675,21 @@ export function DemoWorkspace() {
           </div>
         )}
 
-        <div role="group" aria-label="Requirement counts" className="mt-10 grid grid-cols-3 gap-3 md:gap-5">
+        <div
+          role="group"
+          aria-label="Requirement counts"
+          className={cn(
+            "grid gap-3 md:gap-5",
+            showHeader ? "mt-10" : "mt-6",
+            demo.counts.assumption > 0 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3",
+          )}
+        >
           <Stat label="Confirmed" value={demo.counts.confirmed} tone="confirmed" />
           <Stat label="Unclear" value={demo.counts.unclear} tone="unclear" />
           <Stat label="Missing" value={demo.counts.missing} tone="missing" />
+          {demo.counts.assumption > 0 && (
+            <Stat label="Assumptions" value={demo.counts.assumption} tone="assumption" />
+          )}
         </div>
 
         <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_1.1fr]">
@@ -671,6 +698,10 @@ export function DemoWorkspace() {
             <ClarificationCenter demo={demo} />
           </div>
           <RequirementList demo={demo} />
+        </div>
+
+        <div className="mt-6">
+          <QualityScoresCard demo={demo} />
         </div>
 
         <BriefPreview demo={demo} />
@@ -686,12 +717,13 @@ function Stat({
 }: {
   label: string;
   value: number;
-  tone: "confirmed" | "unclear" | "missing";
+  tone: "confirmed" | "unclear" | "missing" | "assumption";
 }) {
   const styles = {
     confirmed: "text-status-confirmed border-status-confirmed/25 bg-white/90",
     unclear: "text-[#A16207] border-status-unclear/35 bg-white/90",
     missing: "text-status-missing border-status-missing/25 bg-white/90",
+    assumption: "text-brand-purple border-brand-purple/25 bg-white/90",
   }[tone];
 
   return (

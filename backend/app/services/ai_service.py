@@ -48,6 +48,10 @@ class AIRequirementItem(BaseModel):
     confidence_score: float = Field(default=0.75, ge=0.0, le=1.0)
     status: str = "confirmed"
     source_reference: Optional[str] = None
+    original_statement: Optional[str] = None
+    evidence_source: Optional[str] = None
+    classification_reason: Optional[str] = None
+    recommended_clarification_question: Optional[str] = None
     acceptance_criteria: list[str] = Field(default_factory=list)
     question: Optional[str] = None
     reason: Optional[str] = None
@@ -107,8 +111,12 @@ Analyse the client conversation or project description and return ONLY valid JSO
         "category": "Functional",
         "priority": "high|medium|low",
         "confidence_score": 0.85,
-        "status": "confirmed|unclear",
-        "source_reference": "exact quote from input or null"
+        "status": "confirmed|unclear|assumption",
+        "source_reference": "exact quote from input or null",
+        "original_statement": "verbatim client sentence or null",
+        "evidence_source": "Client request | Uploaded document | Inferred context",
+        "classification_reason": "short evidence-based explanation of classification",
+        "recommended_clarification_question": "clarification question if unclear/assumption, else null"
       }
     ],
     "non_functional": [],
@@ -154,7 +162,7 @@ Analyse the client conversation or project description and return ONLY valid JSO
   "recommendations": ["optional recommendation"]
 }
 Rules:
-- Classify explicit, unambiguous statements as "confirmed", vague or incomplete statements as "unclear", and omitted essentials in "missing_requirements" with status "missing".
+- Classify explicit, unambiguous statements as "confirmed", vague or incomplete statements as "unclear", omitted essentials in "missing_requirements" with status "missing", and inferred non-explicit expectations as "assumption" (never mark an assumption as "confirmed").
 - Keep explicitly requested capabilities (such as "responsive design", "user registration", "shopping cart", "admin dashboard") as separate "confirmed" requirements even if aesthetic details (such as "modern look" or "color scheme") are unspecified; represent the unspecified aesthetic/detail separately as an "unclear" requirement or ambiguity.
 - Assign meaningful priority ("high", "medium", or "low") to every requirement.
 - Do not invent conflicts when statements are compatible.
@@ -163,8 +171,10 @@ Rules:
 - Ground source_reference in actual phrases from the input."""
 
 
-def _normalize_status(value: str) -> str:
-    allowed = {"confirmed", "unclear", "missing", "pending_review", "validated"}
+def _normalize_status(value: str, req_type: str = "") -> str:
+    if (req_type or "").strip().lower() == "assumption":
+        return "assumption"
+    allowed = {"confirmed", "unclear", "missing", "assumption", "pending_review", "validated"}
     low = (value or "").strip().lower()
     return low if low in allowed else "confirmed"
 
@@ -375,28 +385,62 @@ def _compute_quality_metrics(
     confirmed = sum(1 for r in requirements if r.get("status") in {"confirmed", "validated"})
     unclear = sum(1 for r in requirements if r.get("status") == "unclear")
     missing = sum(1 for r in requirements if r.get("status") == "missing")
+    assumptions = sum(1 for r in requirements if r.get("status") == "assumption")
     with_criteria = sum(1 for r in requirements if r.get("acceptance_criteria"))
-    clarity = round(max(0.15, min(1.0, 1.0 - (len(ambiguities) * 0.12) - (unclear * 0.08))), 2)
-    completeness = round(max(0.15, min(1.0, (confirmed / total) * (1.0 - min(0.5, missing * 0.1)))), 2)
+    open_ambiguities = sum(1 for a in ambiguities if a.get("resolution_status", "open") == "open")
+    open_conflicts = sum(1 for c in conflicts if c.get("resolution_status", "open") == "open")
+
+    clarity = round(max(0.15, min(1.0, 1.0 - (open_ambiguities * 0.12) - (unclear * 0.08))), 2)
+    completeness = round(max(0.15, min(1.0, (confirmed / total) * (1.0 - min(0.5, (missing + assumptions * 0.5) * 0.1)))), 2)
     testability = round(max(0.2, min(1.0, (confirmed + with_criteria * 0.5) / total)), 2)
 
     warnings: list[str] = []
-    if len(ambiguities) > 0:
-        warnings.append(f"{len(ambiguities)} ambiguous phrase(s) need measurable criteria.")
-    if len(conflicts) > 0:
-        warnings.append(f"{len(conflicts)} potential conflict(s) detected across statements.")
+    if open_ambiguities > 0:
+        warnings.append(f"{open_ambiguities} open ambiguous phrase(s) need measurable criteria.")
+    if open_conflicts > 0:
+        warnings.append(f"{open_conflicts} open conflict(s) detected across statements.")
     if missing > 0:
         warnings.append(f"{missing} essential project area(s) are currently unspecified.")
+    if assumptions > 0:
+        warnings.append(f"{assumptions} inferred assumption(s) require explicit client confirmation.")
     if duplicate_count > 0:
         warnings.append(f"{duplicate_count} duplicate requirement candidate(s) deduplicated.")
+
+    clarity_explanation = (
+        f"Based on {open_ambiguities} open ambiguity item(s) and {unclear} unclear requirement(s) out of {len(requirements)}."
+    )
+    completeness_explanation = (
+        f"{confirmed} of {len(requirements)} requirement(s) are confirmed, with {missing} missing area(s) and {assumptions} unconfirmed assumption(s)."
+    )
+    testability_explanation = (
+        f"{confirmed} confirmed requirement(s) and {with_criteria} requirement(s) with explicit acceptance criteria."
+    )
+
+    improvement_actions: list[str] = []
+    if open_ambiguities > 0 or unclear > 0:
+        improvement_actions.append("Resolve open ambiguities and convert vague adjectives/timelines into measurable SLAs.")
+    if missing > 0:
+        improvement_actions.append("Answer pending clarification questions for missing gateways, roles, budget, or dates.")
+    if assumptions > 0:
+        improvement_actions.append("Confirm or reject inferred AI assumptions with the client before locking scope.")
+    if with_criteria < len(requirements):
+        improvement_actions.append("Add verifiable acceptance criteria to requirements before generating the final brief.")
+    if open_conflicts > 0:
+        improvement_actions.append("Reconcile conflicting client statements before engineering estimation.")
+    if not improvement_actions:
+        improvement_actions.append("All extracted requirements are clear, complete, and ready for brief sign-off.")
 
     return {
         "clarity_score": clarity,
         "completeness_score": completeness,
         "testability_score": testability,
+        "clarity_explanation": clarity_explanation,
+        "completeness_explanation": completeness_explanation,
+        "testability_explanation": testability_explanation,
+        "improvement_actions": improvement_actions,
         "duplicate_count": duplicate_count,
-        "conflict_count": len(conflicts),
-        "ambiguity_count": len(ambiguities),
+        "conflict_count": open_conflicts,
+        "ambiguity_count": open_ambiguities,
         "missing_count": missing,
         "warnings": warnings,
     }
@@ -411,17 +455,58 @@ def _run_deterministic_analysis(text: str) -> AIAnalysisPayload:
     clarifications: list[dict[str, Any]] = []
     seen_q: set[str] = set()
 
+    for idx, assumption_text in enumerate(extracted.get("assumptions") or [], start=1):
+        extracted["requirements"]["business"].append(
+            {
+                "requirement_title": f"Unconfirmed assumption #{idx}",
+                "requirement_description": assumption_text,
+                "requirement_type": "assumption",
+                "category": "Assumption",
+                "priority": "medium",
+                "confidence_score": 0.5,
+                "status": "assumption",
+                "source_reference": None,
+                "original_statement": None,
+                "evidence_source": "Inferred by AI from context (unconfirmed)",
+                "classification_reason": "Inferred from project context without explicit client confirmation; kept as Assumption rather than Confirmed.",
+                "recommended_clarification_question": f"Can you explicitly confirm this assumption: {assumption_text}",
+            }
+        )
+
     for amb in ambiguities:
         q = amb["suggested_clarification"].strip()
         if q and q.lower() not in seen_q:
             seen_q.add(q.lower())
+            matched_title = next(
+                (
+                    r["requirement_title"]
+                    for bucket in extracted["requirements"].values()
+                    for r in bucket
+                    if (r.get("source_reference") or "").strip().lower() == amb["ambiguous_statement"].strip().lower()
+                ),
+                None,
+            )
             clarifications.append(
                 {
                     "question": q,
                     "reason": amb["explanation"],
-                    "related_requirement_title": None,
+                    "related_requirement_title": matched_title,
                 }
             )
+
+    for bucket in extracted["requirements"].values():
+        for req_item in bucket:
+            if req_item.get("status") in {"unclear", "assumption"}:
+                q = (req_item.get("recommended_clarification_question") or "").strip()
+                if q and q.lower() not in seen_q:
+                    seen_q.add(q.lower())
+                    clarifications.append(
+                        {
+                            "question": q,
+                            "reason": req_item.get("classification_reason") or req_item["requirement_description"],
+                            "related_requirement_title": req_item["requirement_title"],
+                        }
+                    )
 
     for miss in extracted["missing_requirements"]:
         q = (miss.get("question") or "").strip()
@@ -663,6 +748,38 @@ async def run_project_analysis(
     )
     next_version = (int(latest_run_list[0]["version_number"]) if latest_run_list else 0) + 1
 
+    conv_source = (
+        f"Uploaded document: {conversation['source_filename']}"
+        if conversation.get("input_type") == "document" and conversation.get("source_filename")
+        else "Original client request"
+    )
+
+    def _build_evidence(item: AIRequirementItem, norm_status: str, is_missing: bool = False) -> dict[str, Optional[str]]:
+        stmt = (item.original_statement or item.source_reference or "").strip() or None
+        if is_missing:
+            ev_source = (item.evidence_source or "Missing from client input").strip()
+            reason_text = (item.classification_reason or item.reason or "Essential information omitted from client input.").strip()
+            rec_q = (item.recommended_clarification_question or item.question or "").strip() or None
+        elif norm_status == "assumption":
+            ev_source = (item.evidence_source or f"Inferred from context ({conv_source})").strip()
+            reason_text = (item.classification_reason or "Inferred by AI from project context without explicit client confirmation.").strip()
+            rec_q = (item.recommended_clarification_question or item.question or "").strip() or None
+        elif norm_status == "unclear":
+            ev_source = (item.evidence_source or conv_source).strip()
+            reason_text = (item.classification_reason or item.reason or "Mentioned by the client, but contains ambiguity or lacks measurable detail.").strip()
+            rec_q = (item.recommended_clarification_question or item.question or "").strip() or None
+        else:
+            ev_source = (item.evidence_source or conv_source).strip()
+            reason_text = (item.classification_reason or "Explicitly supported by the client statement.").strip()
+            rec_q = (item.recommended_clarification_question or "").strip() or None
+        return {
+            "source_reference": stmt,
+            "original_statement": stmt,
+            "evidence_source": ev_source,
+            "classification_reason": reason_text,
+            "recommended_clarification_question": rec_q,
+        }
+
     if mode == "preview":
         existing_confirmed_count = await db["requirements"].count_documents(
             {"project_id": project_id, "status": {"$in": ["confirmed", "validated"]}}
@@ -676,6 +793,9 @@ async def run_project_analysis(
             ("business", payload.requirements.get("business", [])),
         ):
             for item in items:
+                req_type_norm = _normalize_req_type(item.requirement_type or default_type)
+                status_norm = _normalize_status(item.status, req_type_norm)
+                ev = _build_evidence(item, status_norm)
                 preview_reqs.append(
                     {
                         "id": -idx,
@@ -683,12 +803,12 @@ async def run_project_analysis(
                         "conversation_id": conversation["id"],
                         "requirement_title": item.requirement_title.strip(),
                         "requirement_description": item.requirement_description.strip(),
-                        "requirement_type": _normalize_req_type(item.requirement_type or default_type),
+                        "requirement_type": req_type_norm,
                         "category": item.category.strip() or "Functional",
                         "priority": _normalize_priority(item.priority),
                         "confidence_score": float(item.confidence_score),
-                        "status": _normalize_status(item.status),
-                        "source_reference": item.source_reference,
+                        "status": status_norm,
+                        **ev,
                         "acceptance_criteria": unique_nonempty(item.acceptance_criteria),
                         "manually_edited": False,
                         "created_at": now,
@@ -697,6 +817,7 @@ async def run_project_analysis(
                 )
                 idx += 1
         for miss in payload.missing_requirements:
+            ev = _build_evidence(miss, "missing", is_missing=True)
             preview_reqs.append(
                 {
                     "id": -idx,
@@ -709,7 +830,7 @@ async def run_project_analysis(
                     "priority": _normalize_priority(miss.priority),
                     "confidence_score": float(miss.confidence_score),
                     "status": "missing",
-                    "source_reference": miss.source_reference,
+                    **ev,
                     "acceptance_criteria": unique_nonempty(miss.acceptance_criteria),
                     "manually_edited": False,
                     "created_at": now,
@@ -763,6 +884,7 @@ async def run_project_analysis(
             "confirmed": sum(1 for r in preview_reqs if r["status"] in {"confirmed", "validated"}),
             "unclear": sum(1 for r in preview_reqs if r["status"] == "unclear"),
             "missing": sum(1 for r in preview_reqs if r["status"] == "missing"),
+            "assumption": sum(1 for r in preview_reqs if r["status"] == "assumption"),
             "pending_review": sum(1 for r in preview_reqs if r["status"] == "pending_review"),
         }
         assumptions = unique_nonempty(payload.assumptions)
@@ -926,17 +1048,20 @@ async def run_project_analysis(
             if title_key in seen_req_titles:
                 continue
             seen_req_titles.add(title_key)
+            req_type_norm = _normalize_req_type(item.requirement_type or default_type)
+            status_norm = _normalize_status(item.status, req_type_norm)
+            ev = _build_evidence(item, status_norm)
             pending_reqs_specs.append(
                 {
                     "title_key": title_key,
                     "requirement_title": item.requirement_title.strip(),
                     "requirement_description": item.requirement_description.strip(),
-                    "requirement_type": _normalize_req_type(item.requirement_type or default_type),
+                    "requirement_type": req_type_norm,
                     "category": item.category.strip() or "Functional",
                     "priority": _normalize_priority(item.priority),
                     "confidence_score": float(item.confidence_score),
-                    "status": _normalize_status(item.status),
-                    "source_reference": item.source_reference,
+                    "status": status_norm,
+                    **ev,
                     "acceptance_criteria": unique_nonempty(item.acceptance_criteria),
                 }
             )
@@ -945,6 +1070,7 @@ async def run_project_analysis(
         if title_key in seen_req_titles:
             continue
         seen_req_titles.add(title_key)
+        ev = _build_evidence(miss, "missing", is_missing=True)
         pending_reqs_specs.append(
             {
                 "title_key": title_key,
@@ -955,7 +1081,7 @@ async def run_project_analysis(
                 "priority": _normalize_priority(miss.priority),
                 "confidence_score": float(miss.confidence_score),
                 "status": "missing",
-                "source_reference": miss.source_reference,
+                **ev,
                 "acceptance_criteria": unique_nonempty(miss.acceptance_criteria),
             }
         )
@@ -975,6 +1101,10 @@ async def run_project_analysis(
                 confidence_score=spec["confidence_score"],
                 status=spec["status"],
                 source_reference=spec["source_reference"],
+                original_statement=spec["original_statement"],
+                evidence_source=spec["evidence_source"],
+                classification_reason=spec["classification_reason"],
+                recommended_clarification_question=spec["recommended_clarification_question"],
                 acceptance_criteria=spec["acceptance_criteria"],
                 created_at=now,
                 updated_at=now,
@@ -1007,8 +1137,22 @@ async def run_project_analysis(
             and matched_req["id"] not in preserved_id_set
         ):
             matched_req["status"] = "unclear"
+            matched_req["classification_reason"] = amb.explanation.strip()
+            matched_req["recommended_clarification_question"] = (
+                matched_req.get("recommended_clarification_question") or amb.suggested_clarification.strip() or None
+            )
             req_status_updates.append(
-                UpdateOne({"id": matched_req["id"]}, {"$set": {"status": "unclear", "updated_at": now}})
+                UpdateOne(
+                    {"id": matched_req["id"]},
+                    {
+                        "$set": {
+                            "status": "unclear",
+                            "classification_reason": matched_req["classification_reason"],
+                            "recommended_clarification_question": matched_req["recommended_clarification_question"],
+                            "updated_at": now,
+                        }
+                    },
+                )
             )
         pending_amb_specs.append(
             {
@@ -1117,6 +1261,7 @@ async def run_project_analysis(
         "confirmed": sum(1 for r in created_requirements if r["status"] in {"confirmed", "validated"}),
         "unclear": sum(1 for r in created_requirements if r["status"] == "unclear"),
         "missing": sum(1 for r in created_requirements if r["status"] == "missing"),
+        "assumption": sum(1 for r in created_requirements if r["status"] == "assumption"),
         "pending_review": sum(1 for r in created_requirements if r["status"] == "pending_review"),
     }
 

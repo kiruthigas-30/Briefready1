@@ -72,7 +72,11 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USERNAME: str = ""
     SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = ""
     SMTP_USE_TLS: bool = True
+    SMTP_STARTTLS: Optional[bool] = None
+    SMTP_TIMEOUT_SECONDS: int = 15
 
     CORS_ORIGINS: str = (
         "http://localhost:3000,http://127.0.0.1:3000,"
@@ -160,6 +164,65 @@ class Settings(BaseSettings):
             return Path("/tmp/briefready-uploads")
         return raw if raw.is_absolute() else _BACKEND_DIR / raw
 
+    @property
+    def effective_smtp_from_email(self) -> str:
+        candidate = (self.SMTP_FROM_EMAIL or "").strip()
+        if candidate:
+            return candidate
+        fallback = (self.EMAIL_FROM_ADDRESS or "").strip()
+        if fallback and fallback != "no-reply@briefready.local":
+            return fallback
+        username = (self.SMTP_USERNAME or "").strip()
+        if "@" in username:
+            return username
+        return fallback or "no-reply@briefready.local"
+
+    @property
+    def effective_smtp_from_name(self) -> str:
+        return (self.SMTP_FROM_NAME or self.EMAIL_FROM_NAME or "BriefReady").strip() or "BriefReady"
+
+    @property
+    def effective_smtp_starttls(self) -> bool:
+        if self.SMTP_STARTTLS is not None:
+            return self.SMTP_STARTTLS
+        return self.SMTP_USE_TLS
+
+    @property
+    def effective_frontend_base_url(self) -> str:
+        base = (self.FRONTEND_APP_URL or "http://localhost:3000").strip().rstrip("/")
+        if self.is_production and base.startswith("http://") and not base.startswith(("http://localhost", "http://127.0.0.1")):
+            return "https://" + base[len("http://"):]
+        return base
+
+    def validate_smtp_settings(self) -> list[str]:
+        """Validate SMTP configuration without raising or exposing credentials."""
+        errors: list[str] = []
+        host = (self.SMTP_HOST or "").strip()
+        if not host:
+            errors.append("SMTP_HOST must be configured when EMAIL_PROVIDER=smtp.")
+        if not (1 <= int(self.SMTP_PORT) <= 65535):
+            errors.append("SMTP_PORT must be between 1 and 65535.")
+        if int(self.SMTP_TIMEOUT_SECONDS) < 1:
+            errors.append("SMTP_TIMEOUT_SECONDS must be at least 1.")
+
+        is_gmail = host.lower() == "smtp.gmail.com"
+        username = (self.SMTP_USERNAME or "").strip()
+        password = self.SMTP_PASSWORD or ""
+        if is_gmail:
+            if not username:
+                errors.append("SMTP_USERNAME must be set to your Gmail address when using smtp.gmail.com.")
+            elif "@" not in username:
+                errors.append("SMTP_USERNAME must be a valid email address when using smtp.gmail.com.")
+            if not password.strip():
+                errors.append("SMTP_PASSWORD must be configured with a Google App Password when using smtp.gmail.com.")
+        elif username and not password.strip():
+            errors.append("SMTP_PASSWORD must be provided when SMTP_USERNAME is set.")
+
+        from_email = self.effective_smtp_from_email
+        if "@" not in from_email or any(ch.isspace() for ch in from_email):
+            errors.append("SMTP_FROM_EMAIL (or EMAIL_FROM_ADDRESS) must be a valid email address.")
+        return errors
+
     def validate_runtime_settings(self) -> None:
         """Fail fast if unsafe placeholder configuration is used in production."""
         if self.COOKIE_SAMESITE == "none" and not self.cookie_secure:
@@ -192,6 +255,9 @@ class Settings(BaseSettings):
             errors.append("CORS_ORIGINS must define at least one explicit frontend origin.")
         elif "*" in origins:
             errors.append("CORS_ORIGINS cannot include wildcard '*' with credentialed requests.")
+
+        if self.EMAIL_PROVIDER.strip().lower() == "smtp":
+            errors.extend(self.validate_smtp_settings())
 
         if errors:
             raise RuntimeError("Invalid production configuration: " + " ".join(errors))

@@ -104,7 +104,12 @@ async def create_requirement(
         priority=payload.priority,
         confidence_score=payload.confidence_score,
         status=payload.status,
-        source_reference=payload.source_reference,
+        source_reference=payload.source_reference or payload.original_statement,
+        original_statement=payload.original_statement or payload.source_reference,
+        evidence_source=payload.evidence_source or "Manually authored requirement",
+        classification_reason=payload.classification_reason
+        or "Manually added by freelancer/team member.",
+        recommended_clarification_question=payload.recommended_clarification_question,
         acceptance_criteria=[c.strip() for c in payload.acceptance_criteria if c.strip()],
         manually_edited=True,
         edited_by_user_id=created_by_user_id,
@@ -161,14 +166,16 @@ async def update_requirement(
         updates["edited_by_user_id"] = edited_by_user_id
 
     history = list(req.get("change_history") or [])
-    history.append(
-        {
-            "action": "updated",
-            "user_id": edited_by_user_id,
-            "at": now.isoformat(),
-            "fields": changed_fields,
-        }
-    )
+    history_entry: dict[str, Any] = {
+        "action": "updated",
+        "user_id": edited_by_user_id,
+        "at": now.isoformat(),
+        "fields": changed_fields,
+    }
+    if "status" in updates:
+        history_entry["previous_status"] = req.get("status")
+        history_entry["new_status"] = updates["status"]
+    history.append(history_entry)
     updates["change_history"] = history[-25:]
 
     await db["requirements"].update_one({"id": req["id"]}, {"$set": updates})
@@ -198,6 +205,8 @@ async def validate_requirement(
     history.append(
         {
             "action": "validated",
+            "previous_status": req.get("status"),
+            "new_status": "confirmed",
             "user_id": validated_by_user_id,
             "at": now.isoformat(),
             "fields": ["status", "confidence_score"],

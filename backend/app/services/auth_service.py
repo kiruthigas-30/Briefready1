@@ -34,6 +34,7 @@ from app.services.email_service import (
     send_password_reset_email_async,
     send_security_notification_email_async,
     send_verification_email_async,
+    send_welcome_email_async,
 )
 
 logger = logging.getLogger("briefready.auth")
@@ -95,7 +96,19 @@ async def register_user(db: AsyncDatabase, payload: RegisterRequest) -> dict[str
         )
 
     raw_verification = await _issue_email_verification(db, user)
-    await send_verification_email_async(user["email"], user["full_name"], raw_verification)
+    try:
+        await send_welcome_email_async(
+            user["email"],
+            user["full_name"],
+            role=str(user.get("role") or "Freelancer"),
+            workspace_name=str(user.get("workspace_name") or ""),
+        )
+    except Exception as exc:
+        logger.warning("Optional welcome email failed (%s).", type(exc).__name__)
+    try:
+        await send_verification_email_async(user["email"], user["full_name"], raw_verification)
+    except Exception as exc:
+        logger.warning("Verification email dispatch failed (%s).", type(exc).__name__)
     return user
 
 

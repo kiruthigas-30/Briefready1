@@ -304,3 +304,71 @@ export async function apiDownloadBlob(path: string, init: ApiRequestInit = {}): 
 
   return response.blob();
 }
+
+export async function apiUploadWithProgress<T>(
+  path: string,
+  formData: FormData,
+  options: { timeoutMs?: number; onProgress?: (percent: number) => void } = {},
+): Promise<T> {
+  if (typeof XMLHttpRequest === "undefined") {
+    return apiRequest<T>(path, {
+      method: "POST",
+      body: formData,
+      timeoutMs: options.timeoutMs ?? 60_000,
+    });
+  }
+
+  const sendXhr = (token: string | null): Promise<{ status: number; data: unknown }> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", buildApiUrl(path), true);
+      xhr.withCredentials = true;
+      xhr.timeout = options.timeoutMs ?? 60_000;
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && options.onProgress) {
+          options.onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        let parsed: unknown = null;
+        try {
+          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          parsed = null;
+        }
+        resolve({ status: xhr.status, data: parsed });
+      };
+      xhr.onerror = () => reject(new ApiRequestError(API_UNREACHABLE_MESSAGE, 0));
+      xhr.ontimeout = () =>
+        reject(new ApiRequestError("The upload timed out. Please try again.", 408));
+      xhr.send(formData);
+    });
+
+  let result = await sendXhr(accessToken);
+  if (result.status === 401 && !shouldSkipRefresh(path)) {
+    const refreshed = await refreshSessionSingleFlight();
+    if (refreshed) {
+      result = await sendXhr(refreshed);
+    } else {
+      clearAccessToken();
+      if (onUnauthorizedCallback) onUnauthorizedCallback();
+    }
+  }
+
+  if (result.status < 200 || result.status >= 300) {
+    if (result.status >= 500 && result.data === null) {
+      throw new ApiRequestError(API_UNREACHABLE_MESSAGE, 503);
+    }
+    const { message, fieldErrors } = extractErrorMessage(
+      result.data,
+      "Upload failed. Please verify the file and try again.",
+    );
+    throw new ApiRequestError(message, result.status, fieldErrors);
+  }
+
+  options.onProgress?.(100);
+  return result.data as T;
+}

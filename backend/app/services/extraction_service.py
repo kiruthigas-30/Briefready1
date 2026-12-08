@@ -63,15 +63,24 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
             req_type = "technical_constraint"
             category = "Constraint"
 
-        if any(
-            vague in low
+        matched_vague = [
+            vague
             for vague in (
                 "not sure", "maybe", "probably", "asap", "fast", "quickly",
                 "modern", "many users", "user-friendly", "etc", "flexible",
             )
-        ):
+            if vague in low
+        ]
+        if matched_vague:
             status = "unclear"
             confidence = 0.52
+            classification_reason = (
+                f"Client mentioned this need, but used ambiguous/unbounded phrasing ({', '.join(matched_vague)})."
+            )
+            rec_question = f"Can you specify exact measurable expectations or scope for '{_extract_clause_title(sentence)}'?"
+        else:
+            classification_reason = "Explicitly stated by the client in the source request."
+            rec_question = None
 
         item = {
             "requirement_title": _extract_clause_title(sentence),
@@ -82,6 +91,9 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
             "confidence_score": confidence,
             "status": status,
             "source_reference": sentence,
+            "original_statement": sentence,
+            "classification_reason": classification_reason,
+            "recommended_clarification_question": rec_question,
         }
 
         if req_type == "non_functional":
@@ -104,7 +116,10 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
                     "confidence_score": 0.45,
                     "status": "missing",
                     "source_reference": None,
-                    "question": "Which payment gateway(s) and payment methods should be supported?",
+                    "original_statement": None,
+                    "classification_reason": "Payment capability is requested, but gateway provider and currency rules are missing from client input.",
+                    "recommended_clarification_question": "Which payment gateway provider do you prefer?",
+                    "question": "Which payment gateway provider do you prefer?",
                     "reason": "Payment provider selection directly determines API integration scope, compliance, and checkout UX.",
                 }
             )
@@ -125,6 +140,9 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
                     "confidence_score": 0.45,
                     "status": "missing",
                     "source_reference": None,
+                    "original_statement": None,
+                    "classification_reason": "Authentication or user accounts are mentioned, but authorization roles and permission boundaries are missing.",
+                    "recommended_clarification_question": "What user roles exist and what permissions should each role have?",
                     "question": "What user roles exist and what permissions should each role have?",
                     "reason": "Access boundaries must be established before designing data models and authorization guards.",
                 }
@@ -141,6 +159,9 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
                 "confidence_score": 0.4,
                 "status": "missing",
                 "source_reference": None,
+                "original_statement": None,
+                "classification_reason": "Commercial budget constraints were omitted from the client request.",
+                "recommended_clarification_question": "What is the target budget range or commercial constraint for this release?",
                 "question": "What is the target budget range or commercial constraint for this release?",
                 "reason": "Budget clarity guides prioritization between MVP features and nice-to-have integrations.",
             }
@@ -158,6 +179,9 @@ def deterministic_extract_requirements(text: str) -> dict[str, Any]:
                     "confidence_score": 0.4,
                     "status": "missing",
                     "source_reference": None,
+                    "original_statement": None,
+                    "classification_reason": "Target delivery timeline and launch milestones were not provided in the request.",
+                    "recommended_clarification_question": "What is your target launch date or milestone schedule?",
                     "question": "What is your target launch date or milestone schedule?",
                     "reason": "Delivery dates anchor sprint planning and MVP scope decisions.",
                 }

@@ -8,7 +8,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, ArrowRight, Briefcase, Eye, EyeOff, Loader2, UserCheck } from "lucide-react";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import { BriefReadyLogo } from "@/components/ui/logo";
-import { ApiRequestError, loginUser, requestPasswordReset } from "@/lib/api/auth";
+import {
+  ApiRequestError,
+  loginUser,
+  requestPasswordReset,
+  resendVerificationEmail,
+} from "@/lib/api/auth";
 import {
   getDashboardPathForRole,
   loginSchema,
@@ -182,12 +187,48 @@ export function RoleLoginForm({ portalRole }: RoleLoginFormProps) {
               <input type="checkbox" className="h-4 w-4 accent-brand-purple" {...register("remember")} />
               Remember me
             </label>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                className="font-medium text-brand-purple underline-offset-4 hover:underline"
+              >
+                Forgot password?
+              </button>
+              <Link
+                href="/forgot-password"
+                className="text-xs font-medium text-brand-deep/65 underline-offset-4 hover:text-brand-purple hover:underline"
+              >
+                Reset page
+              </Link>
+            </div>
+          </div>
+
+          <div className="flex justify-end text-xs">
             <button
               type="button"
-              onClick={handleForgotPassword}
+              onClick={async () => {
+                const email = getValues("email")?.trim();
+                if (!email) {
+                  setNotice({
+                    tone: "info",
+                    text: "Enter your email address above first, then click Resend verification.",
+                  });
+                  return;
+                }
+                try {
+                  const res = await resendVerificationEmail(email);
+                  setNotice({ tone: "success", text: res.message });
+                } catch (error) {
+                  setNotice({
+                    tone: "error",
+                    text: error instanceof ApiRequestError ? error.message : "Unable to resend verification email.",
+                  });
+                }
+              }}
               className="font-medium text-brand-purple underline-offset-4 hover:underline"
             >
-              Forgot password?
+              Resend verification email
             </button>
           </div>
 

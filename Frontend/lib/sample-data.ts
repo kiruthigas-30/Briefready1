@@ -1,6 +1,6 @@
 // Predefined sample data for the public frontend demo. No backend or AI calls.
 
-export type Classification = "confirmed" | "unclear" | "missing";
+export type Classification = "confirmed" | "unclear" | "missing" | "assumption";
 
 export type Requirement = {
   id: string;

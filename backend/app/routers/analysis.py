@@ -20,6 +20,7 @@ from app.services.ai_service import (
     get_provider_status,
     run_project_analysis,
 )
+from app.services.email_service import send_project_notification_email_async
 from app.services.job_service import create_job, run_analysis_job
 
 router = APIRouter(prefix="/analysis", tags=["Analysis"])
@@ -83,6 +84,7 @@ async def provider_status(current_user: dict[str, Any] = Depends(require_permiss
 async def trigger_analysis(
     project_id: int,
     payload: AnalysisTriggerRequest,
+    background_tasks: BackgroundTasks,
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_RUN)),
     db: AsyncDatabase = Depends(get_db),
 ):
@@ -104,6 +106,26 @@ async def trigger_analysis(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if payload.mode != "preview" and current_user.get("email"):
+        counts = result.get("counts") or {}
+        highlights = [
+            f"Confirmed requirements: {counts.get('confirmed', 0)}",
+            f"Unclear items: {counts.get('unclear', 0)}",
+            f"Missing details: {counts.get('missing', 0)}",
+            f"Assumptions flagged: {counts.get('assumption', 0)}",
+        ]
+        background_tasks.add_task(
+            send_project_notification_email_async,
+            current_user["email"],
+            current_user.get("full_name") or "there",
+            event_type="analysis_completed",
+            project_name=project["project_name"],
+            project_id=project["id"],
+            role=str(current_user.get("role") or "Freelancer"),
+            summary=result.get("project_summary") or "",
+            highlights=highlights,
+        )
 
     return AnalysisResultResponse(**result)
 
@@ -233,12 +255,17 @@ async def get_latest_analysis(
         "confirmed": sum(1 for r in requirements if r.get("status") in {"confirmed", "validated"}),
         "unclear": sum(1 for r in requirements if r.get("status") == "unclear"),
         "missing": sum(1 for r in requirements if r.get("status") == "missing"),
+        "assumption": sum(1 for r in requirements if r.get("status") == "assumption"),
         "pending_review": sum(1 for r in requirements if r.get("status") == "pending_review"),
     }
     snapshot = latest_run.get("result_snapshot", {}) if latest_run else {}
-
-    quality_metrics = snapshot.get("quality_metrics") or _compute_quality_metrics(
-        requirements, ambiguities, conflicts
+    snap_qm = snapshot.get("quality_metrics") or {}
+    dup_count = int(snap_qm.get("duplicate_count", 0)) if isinstance(snap_qm, dict) else 0
+    quality_metrics = _compute_quality_metrics(
+        requirements,
+        ambiguities,
+        conflicts,
+        duplicate_count=dup_count,
     )
 
     return AnalysisResultResponse(

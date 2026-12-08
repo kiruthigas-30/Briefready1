@@ -12,7 +12,11 @@ from app.database.models import (
     next_id,
     utc_now,
 )
-from app.schemas.analysis import ClarificationAnswerRequest, ClarificationCreateRequest
+from app.schemas.analysis import (
+    ClarificationAnswerRequest,
+    ClarificationCreateRequest,
+    ClarificationUpdateRequest,
+)
 from app.services.activity_service import record_activity
 
 _CONTRADICTION_PAIRS: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
@@ -104,6 +108,63 @@ async def create_clarification(
             summary=f"Created clarification question #{created['id']}",
         )
     return created
+
+
+async def update_clarification(
+    db: AsyncDatabase,
+    question: dict[str, Any],
+    payload: ClarificationUpdateRequest,
+    *,
+    edited_by_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    now = utc_now()
+    data = payload.model_dump(exclude_unset=True)
+    updates: dict[str, Any] = {}
+    if "requirement_id" in data:
+        req_id = data["requirement_id"]
+        if req_id is not None:
+            req = await db["requirements"].find_one(
+                {"id": req_id, "project_id": question["project_id"]}, {"_id": 1}
+            )
+            if not req:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Linked requirement not found in this project.",
+                )
+        updates["requirement_id"] = req_id
+    if data.get("question") is not None:
+        updates["question"] = data["question"].strip()
+    if data.get("reason") is not None:
+        updates["reason"] = data["reason"].strip()
+
+    if not updates:
+        return question
+
+    history = list(question.get("history") or [])
+    history.append(
+        {
+            "action": "edited_question",
+            "previous_question": question.get("question"),
+            "previous_requirement_id": question.get("requirement_id"),
+            "user_id": edited_by_user_id,
+            "at": now.isoformat(),
+        }
+    )
+    updates["history"] = history[-25:]
+    updates["updated_at"] = now
+    await db["clarification_questions"].update_one({"id": question["id"]}, {"$set": updates})
+    updated = clean_doc(await db["clarification_questions"].find_one({"id": question["id"]})) or question
+    if edited_by_user_id is not None:
+        await record_activity(
+            db,
+            user_id=edited_by_user_id,
+            project_id=question["project_id"],
+            action="clarification.update",
+            entity_type="clarification",
+            entity_id=question["id"],
+            summary=f"Edited clarification question #{question['id']}",
+        )
+    return updated
 
 
 async def answer_clarification(

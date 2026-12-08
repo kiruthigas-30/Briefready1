@@ -114,7 +114,7 @@ async def update_ambiguity(
 @router.post(
     "/ambiguities/{ambiguity_id}/resolve",
     response_model=AmbiguityResponse,
-    summary="Mark an ambiguity as resolved",
+    summary="Mark an ambiguity as resolved and update its linked requirement",
 )
 async def resolve_ambiguity(
     ambiguity_id: int,
@@ -124,18 +124,62 @@ async def resolve_ambiguity(
 ):
     amb = await _get_owned_ambiguity(db, ambiguity_id, current_user, Permission.AMBIGUITY_WRITE)
     now = utc_now()
+    note = payload.resolution_note.strip() if payload and payload.resolution_note else ""
     updates: dict[str, Any] = {
         "resolution_status": "resolved",
         "resolved_at": now,
         "resolved_by_user_id": current_user["id"],
     }
-    if payload and payload.resolution_note and payload.resolution_note.strip():
-        note = payload.resolution_note.strip()
+    if note:
         updates["resolution_note"] = note
         explanation = amb.get("explanation", "")
         if note not in explanation:
             updates["explanation"] = f"{explanation}\nResolution note: {note}".strip()
     await db["ambiguities"].update_one({"id": amb["id"]}, {"$set": updates})
+
+    if (
+        amb.get("requirement_id") is not None
+        and note
+        and (payload is None or payload.update_linked_requirement)
+    ):
+        req = clean_doc(await db["requirements"].find_one({"id": amb["requirement_id"]}))
+        if req:
+            prev_status = req.get("status", "unclear")
+            confirm_req = payload.confirm_requirement if payload is not None else True
+            # Never silently confirm an assumption just by resolving an unrelated phrase unless explicitly requested
+            new_status = "confirmed" if confirm_req else "pending_review"
+            desc = req["requirement_description"]
+            clarification_suffix = f"\nClarification (ambiguity resolved): {note}"
+            if clarification_suffix not in desc:
+                desc = f"{desc}{clarification_suffix}"
+            req_history = list(req.get("change_history") or [])
+            req_history.append(
+                {
+                    "action": "ambiguity_resolved",
+                    "ambiguity_id": amb["id"],
+                    "previous_status": prev_status,
+                    "new_status": new_status,
+                    "resolution_note": note,
+                    "user_id": current_user["id"],
+                    "at": now.isoformat(),
+                }
+            )
+            await db["requirements"].update_one(
+                {"id": req["id"]},
+                {
+                    "$set": {
+                        "requirement_description": desc,
+                        "status": new_status,
+                        "classification_reason": f"Ambiguity resolved with client clarification: {note}",
+                        "confidence_score": max(float(req.get("confidence_score", 0.6)), 0.85),
+                        "manually_edited": True,
+                        "edited_by_user_id": current_user["id"],
+                        "change_history": req_history[-25:],
+                        "updated_at": now,
+                    }
+                },
+            )
+
     await record_activity(
         db,
         user_id=current_user["id"],

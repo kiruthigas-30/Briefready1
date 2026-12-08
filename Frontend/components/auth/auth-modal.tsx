@@ -7,7 +7,13 @@ import { AnimatePresence, motion, type Variants } from "motion/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, Eye, EyeOff, Loader2, X } from "lucide-react";
-import { ApiRequestError, loginUser, registerUser, requestPasswordReset } from "@/lib/api/auth";
+import {
+  ApiRequestError,
+  loginUser,
+  registerUser,
+  requestPasswordReset,
+  resendVerificationEmail,
+} from "@/lib/api/auth";
 import {
   ROLE_OPTIONS,
   getDashboardPathForRole,
@@ -275,6 +281,37 @@ function LoginForm({
             Forgot password?
           </button>
         </motion.div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-brand-deep/65">
+          <Link href="/forgot-password" onClick={closeAuth} className="font-medium text-brand-purple hover:underline">
+            Open reset form
+          </Link>
+          <button
+            type="button"
+            onClick={async () => {
+              const email = getValues("email")?.trim();
+              if (!email) {
+                setNotice({
+                  tone: "info",
+                  text: "Enter your email address above first, then click Resend verification.",
+                });
+                return;
+              }
+              try {
+                const res = await resendVerificationEmail(email);
+                setNotice({ tone: "success", text: res.message });
+              } catch (err) {
+                setNotice({
+                  tone: "error",
+                  text: err instanceof ApiRequestError ? err.message : "Unable to resend verification email.",
+                });
+              }
+            }}
+            className="font-medium text-brand-purple hover:underline"
+          >
+            Resend verification email
+          </button>
+        </div>
 
         <motion.div variants={item}>
           <button
@@ -690,7 +727,7 @@ export function AuthModal({ mode, onModeChange, onClose }: AuthModalProps) {
                     setPrefillEmail(email);
                     setLoginNotice({
                       tone: "success",
-                      text: "Account created! Sign in with your email and password.",
+                      text: "Account created! Check your inbox for your welcome and email verification link before signing in.",
                     });
                     onModeChange("login");
                   }}

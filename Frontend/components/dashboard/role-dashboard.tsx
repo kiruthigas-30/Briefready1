@@ -17,6 +17,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
+import { EmailVerificationBanner } from "@/components/auth/email-verification-status";
+import { FreelancerDashboard } from "@/components/dashboard/freelancer-dashboard";
 import {
   ApiRequestError,
   changeUserPassword,
@@ -42,6 +44,13 @@ import { cn } from "@/lib/utils";
 type DashboardTab = "projects" | "workflow" | "briefs" | "activity" | "settings";
 
 export function RoleDashboard({ portal }: { portal: "freelancer" | "client" }) {
+  if (portal === "freelancer") {
+    return <FreelancerDashboard />;
+  }
+  return <ClientPortalDashboard portal={portal} />;
+}
+
+function ClientPortalDashboard({ portal }: { portal: "freelancer" | "client" }) {
   const isFreelancer = portal === "freelancer";
   const router = useRouter();
   const { user, isAuthLoading, setAuthenticatedUser } = useAuthModal();
@@ -302,6 +311,7 @@ export function RoleDashboard({ portal }: { portal: "freelancer" | "client" }) {
             </div>
           </div>
 
+          <EmailVerificationBanner variant="light" />
           <nav aria-label="Dashboard sections" className="mt-6 flex flex-wrap gap-2 border-t border-brand-deep/10 pt-5">
             {tabs.map(({ id, label, Icon }) => (
               <button

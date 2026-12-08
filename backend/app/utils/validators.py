@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Iterable
 
-ALLOWED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf", ".docx"}
+ALLOWED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf", ".docx", ".xlsx"}
 
 
 def validate_upload_file(filename: str, size_bytes: int, max_size_bytes: int) -> str:

@@ -1,4 +1,4 @@
-import { apiDownloadBlob, apiRequest } from "./client.ts";
+import { apiDownloadBlob, apiRequest, apiUploadWithProgress } from "./client.ts";
 
 export type ProjectStatus = "draft" | "analysed" | "clarifying" | "brief_ready" | "archived";
 export type RequirementType =
@@ -13,6 +13,7 @@ export type RequirementStatus =
   | "confirmed"
   | "unclear"
   | "missing"
+  | "assumption"
   | "pending_review"
   | "validated";
 export type ResolutionStatus = "open" | "resolved" | "dismissed";
@@ -80,6 +81,10 @@ export type RequirementRecord = {
   confidence_score: number;
   status: RequirementStatus;
   source_reference: string | null;
+  original_statement?: string | null;
+  evidence_source?: string | null;
+  classification_reason?: string | null;
+  recommended_clarification_question?: string | null;
   acceptance_criteria?: string[];
   manually_edited?: boolean;
   duplicate_warning?: string | null;
@@ -133,10 +138,26 @@ export type ClarificationRecord = {
   updated_at: string;
 };
 
+export type UploadedFileRecord = {
+  id: number;
+  project_id: number;
+  user_id?: number | null;
+  conversation_id?: number | null;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256_checksum: string;
+  created_at: string;
+};
+
 export type QualityMetrics = {
   clarity_score?: number;
   completeness_score?: number;
   testability_score?: number;
+  clarity_explanation?: string;
+  completeness_explanation?: string;
+  testability_explanation?: string;
+  improvement_actions?: string[];
   duplicate_count?: number;
   conflict_count?: number;
   ambiguity_count?: number;
@@ -169,6 +190,7 @@ export type AnalysisResultRecord = {
     confirmed: number;
     unclear: number;
     missing: number;
+    assumption?: number;
     pending_review: number;
   };
 };
@@ -395,15 +417,37 @@ export function uploadConversationDocument(
   projectId: number,
   file: File,
   saveImmediately = false,
+  onProgress?: (percent: number) => void,
 ): Promise<DocumentExtractionResult> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("save_immediately", String(saveImmediately));
+  if (onProgress) {
+    return apiUploadWithProgress<DocumentExtractionResult>(
+      `/projects/${projectId}/conversations/upload`,
+      formData,
+      { timeoutMs: 60_000, onProgress },
+    );
+  }
   return apiRequest<DocumentExtractionResult>(`/projects/${projectId}/conversations/upload`, {
     method: "POST",
     body: formData,
     timeoutMs: 60_000,
   });
+}
+
+export function listProjectFiles(
+  projectId: number,
+  signal?: AbortSignal,
+): Promise<UploadedFileRecord[]> {
+  return apiRequest<UploadedFileRecord[]>(`/projects/${projectId}/files`, {
+    method: "GET",
+    signal,
+  });
+}
+
+export function deleteUploadedFile(fileId: number): Promise<void> {
+  return apiRequest<void>(`/files/${fileId}`, { method: "DELETE" });
 }
 
 export function triggerAnalysis(
@@ -530,6 +574,16 @@ export function createClarification(
   });
 }
 
+export function updateClarification(
+  questionId: number,
+  payload: { requirement_id?: number | null; question?: string; reason?: string },
+): Promise<ClarificationRecord> {
+  return apiRequest<ClarificationRecord>(`/clarifications/${questionId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function answerClarification(
   questionId: number,
   payload: { answer: string; confirm_requirement?: boolean },
@@ -549,10 +603,15 @@ export function reopenClarification(questionId: number): Promise<ClarificationRe
 export function resolveAmbiguity(
   ambiguityId: number,
   resolutionNote?: string,
+  options?: { updateLinkedRequirement?: boolean; confirmRequirement?: boolean },
 ): Promise<AmbiguityRecord> {
   return apiRequest<AmbiguityRecord>(`/ambiguities/${ambiguityId}/resolve`, {
     method: "POST",
-    body: JSON.stringify({ resolution_note: resolutionNote ?? null }),
+    body: JSON.stringify({
+      resolution_note: resolutionNote ?? null,
+      update_linked_requirement: options?.updateLinkedRequirement ?? true,
+      confirm_requirement: options?.confirmRequirement ?? true,
+    }),
   });
 }
 

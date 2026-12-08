@@ -173,6 +173,10 @@ class RequirementDocument(BaseModel):
     confidence_score: float = 0.75
     status: str = "confirmed"
     source_reference: Optional[str] = None
+    original_statement: Optional[str] = None
+    evidence_source: Optional[str] = None
+    classification_reason: Optional[str] = None
+    recommended_clarification_question: Optional[str] = None
     acceptance_criteria: list[str] = Field(default_factory=list)
     manually_edited: bool = False
     edited_by_user_id: Optional[int] = None
