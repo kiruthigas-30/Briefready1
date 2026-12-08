@@ -4,16 +4,30 @@ import { API_UNREACHABLE_MESSAGE } from "@/lib/api/client";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function withApiSuffix(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/$/, "");
+  return trimmed.endsWith("/api") ? trimmed : `${trimmed}/api`;
+}
+
 function getProxyTargetBase(): string {
-  const raw = (
-    process.env.API_PROXY_TARGET ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "http://127.0.0.1:8000/api"
-  )
-    .trim()
-    .replace(/\/$/, "");
-  // Avoid Windows IPv6 ::1 lookup mismatches when proxying server-side to loopback Uvicorn.
-  return raw.replace("://localhost:", "://127.0.0.1:");
+  const explicitTarget = process.env.API_PROXY_TARGET?.trim();
+  if (explicitTarget) {
+    // Avoid Windows IPv6 ::1 lookup mismatches when proxying server-side to loopback Uvicorn.
+    return explicitTarget.replace(/\/$/, "").replace("://localhost:", "://127.0.0.1:");
+  }
+
+  // Vercel internal service binding injected at runtime on the frontend service.
+  const serviceBindingUrl = process.env.BACKEND_URL?.trim();
+  if (serviceBindingUrl) {
+    return withApiSuffix(serviceBindingUrl);
+  }
+
+  const publicApiUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (publicApiUrl && /^https?:\/\//i.test(publicApiUrl)) {
+    return publicApiUrl.replace(/\/$/, "").replace("://localhost:", "://127.0.0.1:");
+  }
+
+  return "http://127.0.0.1:8000/api";
 }
 
 const HOP_BY_HOP_REQUEST_HEADERS = new Set([

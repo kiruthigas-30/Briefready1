@@ -313,10 +313,12 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/health", tags=["System"])
+    @app.get("/api/health", tags=["System"])
     def health() -> dict[str, str]:
         return {"status": "ok", "service": settings.APP_NAME}
 
     @app.get("/health/ready", tags=["System"])
+    @app.get("/api/health/ready", tags=["System"])
     async def readiness():
         try:
             ok = await ping_mongo()

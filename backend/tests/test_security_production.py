@@ -144,3 +144,28 @@ def test_redis_rate_limiter_enforcement_and_fail_open(client: TestClient, monkey
         monkeypatch.setenv("ENVIRONMENT", "test")
         monkeypatch.setenv("REDIS_URL", "")
         get_settings.cache_clear()
+
+
+def test_vercel_health_routes_upload_path_and_origin_allowlist(client: TestClient, monkeypatch):
+    from pathlib import Path
+    from app.core.config import Settings, get_settings
+
+    api_health = client.get("/api/health")
+    assert api_health.status_code == 200
+    assert api_health.json()["status"] == "ok"
+
+    api_ready = client.get("/api/health/ready")
+    assert api_ready.status_code == 200
+    assert api_ready.json()["database"] == "ok"
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "briefready-preview.vercel.app")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "briefready.vercel.app")
+    get_settings.cache_clear()
+    try:
+        cfg = Settings(ENVIRONMENT="production", DEBUG=False, SECRET_KEY="a" * 48, MONGODB_URL="mongodb+srv://u:p@cluster.mongodb.net/")
+        assert cfg.upload_path == Path("/tmp/briefready-uploads")
+        assert "https://briefready-preview.vercel.app" in cfg.cors_origin_list
+        assert "https://briefready.vercel.app" in cfg.cors_origin_list
+    finally:
+        get_settings.cache_clear()

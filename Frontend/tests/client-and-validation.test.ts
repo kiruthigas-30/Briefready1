@@ -196,6 +196,28 @@ test("api client maps array detail errors, timeout errors, blob errors, and sing
     assert.equal(refreshCalls, 1);
     assert.equal(protectedCalls, 4);
     assert.equal(unauthorizedTriggered, false);
+
+    // 6. Server-side runtime uses Vercel service binding BACKEND_URL when present
+    const prevBackendUrl = process.env.BACKEND_URL;
+    process.env.BACKEND_URL = "https://backend.internal.vercel.app";
+    let capturedUrl = "";
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      capturedUrl = String(input);
+      return new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      await apiRequest<{ status: string }>("/health");
+      assert.equal(capturedUrl, "https://backend.internal.vercel.app/api/health");
+    } finally {
+      if (prevBackendUrl === undefined) {
+        delete process.env.BACKEND_URL;
+      } else {
+        process.env.BACKEND_URL = prevBackendUrl;
+      }
+    }
   } finally {
     globalThis.fetch = originalFetch;
     setUnauthorizedHandler(null);

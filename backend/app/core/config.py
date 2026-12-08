@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -107,6 +108,16 @@ class Settings(BaseSettings):
             fe_url = self.FRONTEND_URL.strip().rstrip("/")
             if fe_url not in origins:
                 origins.append(fe_url)
+        if os.getenv("VERCEL"):
+            app_url = self.FRONTEND_APP_URL.strip().rstrip("/")
+            if app_url and app_url.startswith(("http://", "https://")) and app_url not in origins:
+                origins.append(app_url)
+            for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+                host = (os.getenv(env_key) or "").strip().strip("/")
+                if host:
+                    vercel_origin = host if host.startswith(("http://", "https://")) else f"https://{host}"
+                    if vercel_origin not in origins:
+                        origins.append(vercel_origin)
         return origins
 
     @property
@@ -141,6 +152,12 @@ class Settings(BaseSettings):
     @property
     def upload_path(self) -> Path:
         raw = Path(self.UPLOAD_DIR)
+        if (
+            not raw.is_absolute()
+            and os.getenv("VERCEL")
+            and self.UPLOAD_DIR.strip() in {"./uploads", "uploads"}
+        ):
+            return Path("/tmp/briefready-uploads")
         return raw if raw.is_absolute() else _BACKEND_DIR / raw
 
     def validate_runtime_settings(self) -> None:

@@ -62,6 +62,14 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 function buildApiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
+  if (typeof window === "undefined") {
+    const bindingUrl = process.env["BACKEND_URL"]?.trim();
+    if (bindingUrl && (API_BASE_URL === "/api" || isLoopbackApiUrl(API_BASE_URL))) {
+      const cleanBase = bindingUrl.replace(/\/$/, "");
+      const apiBase = cleanBase.endsWith("/api") ? cleanBase : `${cleanBase}/api`;
+      return `${apiBase}${normalized}`;
+    }
+  }
   return `${API_BASE_URL}${normalized}`;
 }
 
