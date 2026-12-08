@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 /** Returns the id of the section currently nearest the middle of the viewport. */
 export function useActiveSection(ids: readonly string[]): string {
-  const [active, setActive] = useState(ids[0]);
+  const [active, setActive] = useState(ids[0] ?? "");
 
   useEffect(() => {
     const elements = ids

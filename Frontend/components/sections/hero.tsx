@@ -44,16 +44,14 @@ function AnimatedWordHeadline({
   wordClassName,
   highlightIndices,
   className,
-  id,
 }: {
   words: string[];
   wordClassName: string;
   highlightIndices: number[];
   className?: string;
-  id?: string;
 }) {
   return (
-    <h2 id={id} className={className}>
+    <h2 className={className}>
       {words.map((word, index) => {
         const isLast = index === words.length - 1;
         const isHighlight = highlightIndices.includes(index);

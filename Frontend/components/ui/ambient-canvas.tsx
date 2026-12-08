@@ -23,17 +23,21 @@ type AmbientCanvasProps = {
   colours?: string[];
 };
 
+const DEFAULT_COLOURS = ["#A78BFA", "#B6F34A", "#FDE68A"];
+
 /**
  * Lightweight canvas of drifting petals and motes. Runs in a single
  * requestAnimationFrame loop with no React state updates. Disabled when the
- * user prefers reduced motion.
+ * user prefers reduced motion, when scrolled off-screen, or when tab is hidden.
  */
 export function AmbientCanvas({
   className,
   density = 0.00004,
-  colours = ["#A78BFA", "#B6F34A", "#FDE68A"],
+  colours = DEFAULT_COLOURS,
 }: AmbientCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const coloursRef = useRef<string[]>(colours);
+  coloursRef.current = colours.length > 0 ? colours : DEFAULT_COLOURS;
   const reduced = useReducedMotion();
 
   useEffect(() => {
@@ -47,7 +51,8 @@ export function AmbientCanvas({
     let height = 0;
     let particles: Particle[] = [];
     let frame = 0;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let inViewport = true;
+    let tabVisible = typeof document === "undefined" || document.visibilityState !== "hidden";
 
     const spawn = (anywhere = false): Particle => ({
       x: Math.random() * width,
@@ -57,11 +62,12 @@ export function AmbientCanvas({
       vy: 0.25 + Math.random() * 0.5,
       rot: Math.random() * Math.PI * 2,
       vr: (Math.random() - 0.5) * 0.02,
-      colour: Math.floor(Math.random() * colours.length),
+      colour: Math.floor(Math.random() * coloursRef.current.length),
       alpha: 0.35 + Math.random() * 0.5,
     });
 
     const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       width = rect.width;
       height = rect.height;
@@ -73,6 +79,9 @@ export function AmbientCanvas({
     };
 
     const tick = () => {
+      frame = 0;
+      if (!inViewport || !tabVisible) return;
+      const palette = coloursRef.current;
       ctx.clearRect(0, 0, width, height);
       for (const p of particles) {
         p.x += p.vx + Math.sin(p.y / 60) * 0.2;
@@ -84,7 +93,7 @@ export function AmbientCanvas({
         ctx.translate(p.x, p.y);
         ctx.rotate(p.rot);
         ctx.globalAlpha = p.alpha;
-        ctx.fillStyle = colours[p.colour];
+        ctx.fillStyle = palette[p.colour % palette.length];
         ctx.beginPath();
         ctx.ellipse(0, 0, p.r, p.r * 0.55, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -93,17 +102,44 @@ export function AmbientCanvas({
       frame = requestAnimationFrame(tick);
     };
 
+    const syncPlayback = () => {
+      if (inViewport && tabVisible) {
+        if (!frame) frame = requestAnimationFrame(tick);
+      } else if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
+
+    const observer =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              inViewport = entries.some((entry) => entry.isIntersecting);
+              syncPlayback();
+            },
+            { threshold: 0 },
+          )
+        : null;
+    observer?.observe(canvas);
+
+    const onVisibilityChange = () => {
+      tabVisible = document.visibilityState !== "hidden";
+      syncPlayback();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     resize();
-    frame = requestAnimationFrame(tick);
+    syncPlayback();
     window.addEventListener("resize", resize);
 
     return () => {
-      cancelAnimationFrame(frame);
+      if (frame) cancelAnimationFrame(frame);
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", resize);
     };
-    // colours and density are treated as constants per mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reduced]);
+  }, [reduced, density]);
 
   if (reduced) return null;
 

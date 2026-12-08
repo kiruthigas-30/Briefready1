@@ -5,6 +5,8 @@ import re
 from docx import Document as DocxDocument
 from pypdf import PdfReader
 
+MAX_PDF_PAGES = 100
+
 
 def extract_text_from_bytes(content: bytes, extension: str) -> str:
     ext = extension.lower()
@@ -22,7 +24,11 @@ def extract_text_from_bytes(content: bytes, extension: str) -> str:
     if ext == ".pdf":
         try:
             reader = PdfReader(BytesIO(content))
+            if len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"PDF exceeds the {MAX_PDF_PAGES}-page limit.")
             pages = [page.extract_text() or "" for page in reader.pages]
+        except ValueError:
+            raise
         except Exception as exc:
             raise ValueError("Unable to read PDF file. The file may be corrupted or encrypted.") from exc
         text = normalize_whitespace("\n\n".join(pages))

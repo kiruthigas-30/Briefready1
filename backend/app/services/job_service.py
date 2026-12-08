@@ -80,16 +80,23 @@ async def execute_tracked_job(
             if isinstance(exc, (ValueError, AIProviderUnavailableError))
             else f"Job failed ({type(exc).__name__})."
         )
-        await db["background_jobs"].update_one(
-            {"id": job_id},
-            {
-                "$set": {
-                    "status": "failed",
-                    "error_message": safe_msg[:1000],
-                    "completed_at": utc_now(),
-                }
-            },
-        )
+        try:
+            await db["background_jobs"].update_one(
+                {"id": job_id},
+                {
+                    "$set": {
+                        "status": "failed",
+                        "error_message": safe_msg[:1000],
+                        "completed_at": utc_now(),
+                    }
+                },
+            )
+        except Exception as persist_exc:
+            logger.error(
+                "Failed to persist error status for background job %s: %s",
+                job_id,
+                type(persist_exc).__name__,
+            )
 
 
 async def run_analysis_job(
@@ -101,6 +108,7 @@ async def run_analysis_job(
     input_type: str,
     mode: str,
     confirm_replace: bool,
+    user_id: Optional[int] = None,
 ) -> None:
     async def _work(db: AsyncDatabase) -> dict[str, Any]:
         project = clean_doc(await db["projects"].find_one({"id": project_id}))
@@ -114,6 +122,7 @@ async def run_analysis_job(
             input_type=input_type,
             mode=mode,
             confirm_replace=confirm_replace,
+            user_id=user_id,
         )
         return {
             "project_id": project["id"],
@@ -126,12 +135,17 @@ async def run_analysis_job(
     await execute_tracked_job(job_id, _work)
 
 
-async def run_brief_job(job_id: str, *, project_id: int) -> None:
+async def run_brief_job(
+    job_id: str,
+    *,
+    project_id: int,
+    user_id: Optional[int] = None,
+) -> None:
     async def _work(db: AsyncDatabase) -> dict[str, Any]:
         project = clean_doc(await db["projects"].find_one({"id": project_id}))
         if not project:
             raise ValueError("Project not found.")
-        brief = await generate_project_brief(db, project)
+        brief = await generate_project_brief(db, project, actor_user_id=user_id)
         return {
             "project_id": project["id"],
             "brief_id": brief["id"],

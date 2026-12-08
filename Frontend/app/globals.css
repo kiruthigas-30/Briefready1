@@ -25,13 +25,6 @@ section[id] {
   border-radius: 10px;
 }
 
-.gradient-text {
-  background: linear-gradient(120deg, #A78BFA 0%, #B6F34A 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 @keyframes float-slow {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-8px); }

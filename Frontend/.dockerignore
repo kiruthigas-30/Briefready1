@@ -1,5 +1,11 @@
 node_modules
 .next
+.next-dev
 out
-.env*.local
+.git
+.env
+.env.*
+!.env.example
+!.env.production.example
+tests
 *.tsbuildinfo

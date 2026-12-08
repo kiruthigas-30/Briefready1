@@ -1,26 +1,27 @@
+import asyncio
 from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from pymongo import DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
-from app.core.dependencies import get_owned_project
+from app.core.dependencies import enforce_rate_limit, get_owned_project
 from app.core.permissions import Permission, require_permission
 from app.database.connection import get_db
 from app.database.models import clean_doc
 from app.services.file_service import (
     cleanup_orphaned_files,
-    delete_stored_files,
+    delete_stored_files_async,
     resolve_upload_file_path,
 )
+from app.utils.validators import sanitize_filename
 
 router = APIRouter(tags=["Files"])
 
 
 class UploadedFileResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
 
     id: int
     project_id: int
@@ -76,13 +77,16 @@ async def download_project_file(
 ):
     record = await _get_owned_file(db, file_id, current_user)
     file_path = resolve_upload_file_path(record["stored_filename"])
-    if not file_path.is_file():
+    is_file = await asyncio.to_thread(file_path.is_file)
+    if not is_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored file missing from disk.")
+    content = await asyncio.to_thread(file_path.read_bytes)
+    safe_download_name = sanitize_filename(record.get("original_filename") or "download")
     return Response(
-        content=file_path.read_bytes(),
+        content=content,
         media_type=record.get("content_type") or "application/octet-stream",
         headers={
-            "Content-Disposition": f'attachment; filename="{record["original_filename"]}"',
+            "Content-Disposition": f'attachment; filename="{safe_download_name}"',
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -101,12 +105,13 @@ async def delete_project_file(
     record = await _get_owned_file(db, file_id, current_user)
     stored_name = record["stored_filename"]
     await db["uploaded_files"].delete_one({"id": record["id"]})
-    delete_stored_files([stored_name])
+    await delete_stored_files_async([stored_name])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
     "/files/cleanup",
+    dependencies=[Depends(enforce_rate_limit("files_cleanup", limit_per_minute=10))],
     summary="Safely remove unreferenced orphan upload files and expired auth tokens",
 )
 async def trigger_cleanup(

@@ -2,10 +2,11 @@ from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from pymongo import DESCENDING
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.core.dependencies import enforce_rate_limit
 from app.core.permissions import Permission, require_permission
 from app.database.connection import get_db
 from app.database.models import clean_doc
@@ -15,8 +16,6 @@ router = APIRouter(tags=["Background Jobs"])
 
 
 class BackgroundJobResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     user_id: int
     project_id: Optional[int] = None
@@ -72,6 +71,7 @@ async def get_job_status(
     "/jobs/cleanup",
     response_model=BackgroundJobResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(enforce_rate_limit("jobs_cleanup", limit_per_minute=10))],
     summary="Queue asynchronous orphan file and expired token cleanup",
 )
 async def queue_cleanup_job(

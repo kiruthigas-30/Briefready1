@@ -11,8 +11,6 @@ AnalysisMode = Literal["safe_merge", "replace", "preview"]
 
 
 class AmbiguityResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     project_id: int
     requirement_id: Optional[int] = None
@@ -21,12 +19,13 @@ class AmbiguityResponse(BaseModel):
     suggested_clarification: str
     severity: str
     resolution_status: str
+    resolution_note: Optional[str] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[int] = None
     created_at: datetime
 
 
 class ConflictResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     project_id: int
     requirement_id: Optional[int] = None
@@ -34,12 +33,13 @@ class ConflictResponse(BaseModel):
     explanation: str
     severity: str
     resolution_status: str
+    resolution_note: Optional[str] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[int] = None
     created_at: datetime
 
 
 class ClarificationQuestionResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     project_id: int
     requirement_id: Optional[int] = None
@@ -47,6 +47,11 @@ class ClarificationQuestionResponse(BaseModel):
     reason: str
     answer: Optional[str] = None
     status: str
+    answered_by_user_id: Optional[int] = None
+    answered_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    contradiction_warning: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -76,12 +81,16 @@ class AnalysisResultResponse(BaseModel):
     clarification_questions: list[ClarificationQuestionResponse]
     assumptions: list[str]
     recommendations: list[str]
+    constraints: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+    user_roles: list[str] = Field(default_factory=list)
+    risks: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    quality_metrics: dict[str, Any] = Field(default_factory=dict)
     counts: dict[str, int]
 
 
 class AnalysisHistoryItem(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     project_id: int
     conversation_id: Optional[int] = None
@@ -90,6 +99,7 @@ class AnalysisHistoryItem(BaseModel):
     mode: str = "safe_merge"
     version_number: int = 1
     summary: str
+    quality_metrics: dict[str, Any] = Field(default_factory=dict)
     result_snapshot: dict[str, Any]
     created_at: datetime
 

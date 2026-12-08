@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from email.message import EmailMessage
 from html import escape
@@ -168,4 +169,20 @@ def send_security_notification_email(to_email: str, full_name: str, action_summa
             html_body=html_body,
             template="security_notification",
         )
+    )
+
+
+async def send_verification_email_async(to_email: str, full_name: str, raw_token: str) -> bool:
+    return await asyncio.to_thread(send_verification_email, to_email, full_name, raw_token)
+
+
+async def send_password_reset_email_async(to_email: str, full_name: str, raw_token: str) -> bool:
+    return await asyncio.to_thread(send_password_reset_email, to_email, full_name, raw_token)
+
+
+async def send_security_notification_email_async(
+    to_email: str, full_name: str, action_summary: str
+) -> bool:
+    return await asyncio.to_thread(
+        send_security_notification_email, to_email, full_name, action_summary
     )

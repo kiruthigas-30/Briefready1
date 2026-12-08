@@ -3,19 +3,21 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ProjectStatus = Literal["draft", "analysed", "clarifying", "brief_ready"]
+ProjectStatus = Literal["draft", "analysed", "clarifying", "brief_ready", "archived"]
 
 
 class ProjectCreate(BaseModel):
     project_name: str = Field(min_length=2, max_length=180)
     project_description: str = Field(default="", max_length=5000)
     project_status: ProjectStatus = "draft"
+    organization_id: Optional[int] = None
 
 
 class ProjectUpdate(BaseModel):
     project_name: Optional[str] = Field(default=None, min_length=2, max_length=180)
     project_description: Optional[str] = Field(default=None, max_length=5000)
     project_status: Optional[ProjectStatus] = None
+    organization_id: Optional[int] = None
 
 
 class ProjectResponse(BaseModel):
@@ -23,9 +25,12 @@ class ProjectResponse(BaseModel):
 
     id: int
     user_id: int
+    organization_id: Optional[int] = None
     project_name: str
     project_description: str
     project_status: str
+    archived_at: Optional[datetime] = None
+    effective_role: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

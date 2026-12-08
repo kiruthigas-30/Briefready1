@@ -1,5 +1,12 @@
 export type FieldErrors = Record<string, string[] | undefined>;
 
+export const API_UNREACHABLE_MESSAGE =
+  "Unable to reach the BriefReady API server. Please verify the service is available and try again.";
+
+export type ApiRequestInit = RequestInit & {
+  timeoutMs?: number;
+};
+
 export class ApiRequestError extends Error {
   status: number;
   fieldErrors?: FieldErrors;
@@ -12,18 +19,37 @@ export class ApiRequestError extends Error {
   }
 }
 
-export const API_BASE_URL =
+const RAW_ENV_API_URL =
   process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/$/, "") || "http://localhost:8000/api";
+
+function isLoopbackApiUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
+}
+
+// Keep browser requests same-origin (/api via Next.js rewrite proxy) whenever targeting loopback dev APIs,
+// ensuring first-party SameSite=Lax cookies are never lost across localhost vs 127.0.0.1.
+export const API_BASE_URL =
+  typeof window !== "undefined" && isLoopbackApiUrl(RAW_ENV_API_URL) ? "/api" : RAW_ENV_API_URL;
+
+const REQUEST_TIMEOUT_MS = 30_000;
+const AUTH_NO_REFRESH_PREFIXES = [
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/logout",
+  "/auth/session",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/verify-email",
+  "/auth/resend-verification",
+];
 
 let accessToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
+let refreshInFlight: Promise<string | null> | null = null;
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
-}
-
-export function getAccessToken(): string | null {
-  return accessToken;
 }
 
 export function clearAccessToken(): void {
@@ -34,57 +60,198 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorizedCallback = handler;
 }
 
-function buildApiUrl(path: string, baseUrl: string = API_BASE_URL): string {
+function buildApiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
-  return `${baseUrl}${normalized}`;
+  return `${API_BASE_URL}${normalized}`;
 }
 
-async function fetchWithLoopbackFallback(path: string, init: RequestInit): Promise<Response> {
-  const primaryUrl = buildApiUrl(path);
-  try {
-    return await fetch(primaryUrl, init);
-  } catch (primaryError) {
-    // If localhost fails due to IPv4/IPv6 loopback mismatch in the browser, retry once via 127.0.0.1.
-    if (API_BASE_URL.includes("://localhost:")) {
-      const ipv4Base = API_BASE_URL.replace("://localhost:", "://127.0.0.1:");
-      try {
-        return await fetch(buildApiUrl(path, ipv4Base), init);
-      } catch {
-        // Fall through and throw clear diagnostic error below.
+function shouldSkipRefresh(path: string): boolean {
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return AUTH_NO_REFRESH_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+function combineSignals(externalSignal: AbortSignal | null | undefined, timeoutMs: number): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
       }
+    },
+  };
+}
+
+async function performFetch(path: string, init: ApiRequestInit): Promise<Response> {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchInit } = init;
+  const targetUrl = buildApiUrl(path);
+  const { signal, cleanup } = combineSignals(fetchInit.signal, timeoutMs);
+  try {
+    return await fetch(targetUrl, {
+      ...fetchInit,
+      credentials: "include",
+      signal,
+    });
+  } catch (error) {
+    if (fetchInit.signal?.aborted) {
+      throw error;
     }
-    if (process.env.NODE_ENV !== "production") {
-      console.error(`[BriefReady API] Request to ${primaryUrl} failed:`, primaryError);
+    if (
+      (error instanceof DOMException && error.name === "TimeoutError") ||
+      (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError")
+    ) {
+      throw new ApiRequestError("The request timed out. Please try again.", 408);
     }
-    throw new ApiRequestError(
-      "Unable to reach the BriefReady API server. Please verify the service is available and try again.",
-      0,
-    );
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    throw new ApiRequestError(API_UNREACHABLE_MESSAGE, 0);
+  } finally {
+    cleanup();
   }
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+export async function refreshSessionSingleFlight(signal?: AbortSignal): Promise<string | null> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await performFetch("/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal,
+      });
+      if (!res.ok) {
+        clearAccessToken();
+        return null;
+      }
+      const data = (await res.json()) as { access_token?: string };
+      if (!data?.access_token) {
+        clearAccessToken();
+        return null;
+      }
+      setAccessToken(data.access_token);
+      return data.access_token;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw error;
+      }
+      clearAccessToken();
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+function buildAuthHeaders(initHeaders: HeadersInit | undefined, body: BodyInit | null | undefined, token: string | null): Headers {
+  const headers = new Headers(initHeaders);
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   if (!isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (accessToken && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  } else {
+    headers.delete("Authorization");
+  }
+  return headers;
+}
+
+async function fetchWithRefreshRetry(path: string, init: ApiRequestInit): Promise<Response> {
+  const initialHeaders = buildAuthHeaders(init.headers, init.body, accessToken);
+  const response = await performFetch(path, { ...init, headers: initialHeaders });
+
+  if (response.status !== 401 || shouldSkipRefresh(path)) {
+    if (response.status === 401 && onUnauthorizedCallback && !path.startsWith("/auth/login")) {
+      clearAccessToken();
+      onUnauthorizedCallback();
+    }
+    return response;
   }
 
-  const response = await fetchWithLoopbackFallback(path, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
-
-  if (response.status === 401 && onUnauthorizedCallback && !path.startsWith("/auth/login")) {
-    onUnauthorizedCallback();
+  const refreshedToken = await refreshSessionSingleFlight(init.signal ?? undefined);
+  if (!refreshedToken) {
+    clearAccessToken();
+    if (onUnauthorizedCallback) {
+      onUnauthorizedCallback();
+    }
+    return response;
   }
+
+  const retryHeaders = buildAuthHeaders(init.headers, init.body, refreshedToken);
+  const retryResponse = await performFetch(path, { ...init, headers: retryHeaders });
+  if (retryResponse.status === 401) {
+    clearAccessToken();
+    if (onUnauthorizedCallback) {
+      onUnauthorizedCallback();
+    }
+  }
+  return retryResponse;
+}
+
+function extractErrorMessage(data: unknown, fallback: string): {
+  message: string;
+  fieldErrors?: FieldErrors;
+} {
+  if (!data || typeof data !== "object") {
+    return { message: fallback };
+  }
+  const payload = data as {
+    error?: unknown;
+    detail?: unknown;
+    fieldErrors?: FieldErrors;
+  };
+  if (typeof payload.error === "string" && payload.error.trim()) {
+    return { message: payload.error, fieldErrors: payload.fieldErrors };
+  }
+  if (typeof payload.detail === "string" && payload.detail.trim()) {
+    return { message: payload.detail, fieldErrors: payload.fieldErrors };
+  }
+  if (Array.isArray(payload.detail) && payload.detail.length > 0) {
+    const messages = payload.detail
+      .map((item) =>
+        item && typeof item === "object" && "msg" in item && typeof item.msg === "string"
+          ? item.msg
+          : null,
+      )
+      .filter((msg): msg is string => Boolean(msg));
+    if (messages.length > 0) {
+      return { message: messages[0], fieldErrors: payload.fieldErrors };
+    }
+  }
+  return { message: fallback, fieldErrors: payload.fieldErrors };
+}
+
+export async function apiRequestWithHeaders<T>(
+  path: string,
+  init: ApiRequestInit = {},
+): Promise<{ data: T; headers: Headers }> {
+  const response = await fetchWithRefreshRetry(path, init);
 
   if (response.status === 204) {
-    return undefined as T;
+    return { data: undefined as unknown as T, headers: response.headers };
   }
 
   let data: unknown = null;
@@ -95,35 +262,36 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   }
 
   if (!response.ok) {
-    const payload = (data && typeof data === "object" ? data : {}) as {
-      error?: string;
-      detail?: string;
-      fieldErrors?: FieldErrors;
-    };
-    throw new ApiRequestError(
-      payload.error || payload.detail || "Request failed. Please try again.",
-      response.status,
-      payload.fieldErrors,
-    );
+    if (response.status >= 500 && data === null) {
+      throw new ApiRequestError(API_UNREACHABLE_MESSAGE, 503);
+    }
+    const { message, fieldErrors } = extractErrorMessage(data, "Request failed. Please try again.");
+    throw new ApiRequestError(message, response.status, fieldErrors);
   }
 
-  return data as T;
+  return { data: data as T, headers: response.headers };
 }
 
-export async function apiDownloadBlob(path: string): Promise<Blob> {
-  const headers = new Headers();
-  if (accessToken) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
-  }
+export async function apiRequest<T>(path: string, init: ApiRequestInit = {}): Promise<T> {
+  const { data } = await apiRequestWithHeaders<T>(path, init);
+  return data;
+}
 
-  const response = await fetchWithLoopbackFallback(path, {
+export async function apiDownloadBlob(path: string, init: ApiRequestInit = {}): Promise<Blob> {
+  const response = await fetchWithRefreshRetry(path, {
+    ...init,
     method: "GET",
-    credentials: "include",
-    headers,
   });
 
   if (!response.ok) {
-    throw new ApiRequestError("Failed to export project brief.", response.status);
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    const { message } = extractErrorMessage(data, "Failed to export project brief.");
+    throw new ApiRequestError(message, response.status);
   }
 
   return response.blob();

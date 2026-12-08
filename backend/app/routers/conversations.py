@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 from typing import Any
 import uuid
@@ -102,16 +103,31 @@ async def upload_conversation_document(
     project = await get_owned_project(project_id, current_user, db)
     settings = get_settings()
 
-    raw_bytes = await file.read()
+    max_bytes = settings.MAX_UPLOAD_SIZE_BYTES
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"File exceeds the {max_bytes / (1024 * 1024):.1f} MB size limit.",
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+
     try:
-        ext = validate_upload_file(file.filename or "", len(raw_bytes), settings.MAX_UPLOAD_SIZE_BYTES)
-        extracted_text = extract_text_from_bytes(raw_bytes, ext)
+        ext = validate_upload_file(file.filename or "", len(raw_bytes), max_bytes)
+        extracted_text = await asyncio.to_thread(extract_text_from_bytes, raw_bytes, ext)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     safe_base = sanitize_filename(file.filename or "upload.txt")
     safe_name = f"{project['id']}_{uuid.uuid4().hex[:10]}_{safe_base}"
-    save_safe_upload(settings.upload_path, safe_name, raw_bytes)
+    await asyncio.to_thread(save_safe_upload, settings.upload_path, safe_name, raw_bytes)
 
     now = utc_now()
     saved_conversation = None

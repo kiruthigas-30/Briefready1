@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
 
+from tests.conftest import get_test_sync_db
+
 
 def _register_and_login(client: TestClient, email: str, role: str) -> dict[str, str]:
     reg = client.post(
@@ -24,14 +26,18 @@ def _register_and_login(client: TestClient, email: str, role: str) -> dict[str, 
 
 
 def test_rbac_permissions_and_privilege_escalation_blocked(client: TestClient):
-    reviewer_headers = _register_and_login(client, "reviewer@example.com", "Client / Reviewer")
-    dev_headers = _register_and_login(client, "dev@example.com", "Development Team")
-    pm_headers = _register_and_login(client, "pm@example.com", "Project Manager")
+    reviewer_headers = _register_and_login(client, "reviewer@example.com", "Client")
+    dev_headers = _register_and_login(client, "dev@example.com", "Freelancer")
+    get_test_sync_db()["users"].update_one(
+        {"email": "dev@example.com"},
+        {"$set": {"role": "Development Team"}},
+    )
+    pm_headers = _register_and_login(client, "pm@example.com", "Freelancer")
 
-    # Reviewer cannot self-escalate role through profile update
+    # Client cannot self-escalate role through profile update
     esc = client.put(
         "/api/users/me",
-        json={"role": "Project Manager"},
+        json={"role": "Freelancer"},
         headers=reviewer_headers,
     )
     assert esc.status_code == 403
@@ -39,7 +45,7 @@ def test_rbac_permissions_and_privilege_escalation_blocked(client: TestClient):
     # Non-escalating profile update succeeds
     same_role = client.put(
         "/api/users/me",
-        json={"full_name": "Updated Reviewer", "role": "Client / Reviewer"},
+        json={"full_name": "Updated Reviewer", "role": "Client"},
         headers=reviewer_headers,
     )
     assert same_role.status_code == 200
@@ -51,8 +57,8 @@ def test_rbac_permissions_and_privilege_escalation_blocked(client: TestClient):
     assert "clarification:answer" in perms_res.json()["permissions"]
     assert "requirement:validate" not in perms_res.json()["permissions"]
 
-    # Client / Reviewer can create a project, submit conversation, and ask/answer clarifications,
-    # but cannot edit/validate/delete requirements, run AI analysis, or generate/edit briefs.
+    # Client can create a project, submit conversation, ask/answer clarifications, and generate briefs,
+    # but cannot edit/validate/delete requirements, run AI analysis, edit briefs manually, or delete projects.
     rev_proj = client.post(
         "/api/projects",
         json={"project_name": "Reviewer Project", "project_description": "Review scope"},
@@ -100,7 +106,15 @@ def test_rbac_permissions_and_privilege_escalation_blocked(client: TestClient):
         ).status_code
         == 403
     )
-    assert client.post(f"/api/projects/{rev_pid}/brief/generate", headers=reviewer_headers).status_code == 403
+    assert client.post(f"/api/projects/{rev_pid}/brief/generate", headers=reviewer_headers).status_code == 200
+    assert (
+        client.put(
+            f"/api/projects/{rev_pid}/brief",
+            json={"executive_summary": "Unauthorized client override"},
+            headers=reviewer_headers,
+        ).status_code
+        == 403
+    )
     assert client.delete(f"/api/projects/{rev_pid}", headers=reviewer_headers).status_code == 403
 
     # Development Team can create/edit requirements and generate briefs,

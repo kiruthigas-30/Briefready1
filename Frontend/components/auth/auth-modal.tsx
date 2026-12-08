@@ -21,7 +21,6 @@ import { cn } from "@/lib/utils";
 import { useAuthModal } from "./auth-modal-provider";
 
 export type AuthMode = "login" | "register";
-export { ROLE_OPTIONS };
 
 type NoticeTone = "info" | "success" | "error";
 type NoticeState = { tone: NoticeTone; text: string } | null;
@@ -142,6 +141,13 @@ function LoginForm({
   const { setAuthenticatedUser, closeAuth } = useAuthModal();
   const router = useRouter();
   const [notice, setNotice] = useState<NoticeState>(initialNotice ?? null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const {
     register,
     handleSubmit,
@@ -171,10 +177,12 @@ function LoginForm({
     setNotice(null);
     try {
       const result = await loginUser(values);
+      if (!mountedRef.current) return;
       setAuthenticatedUser(result.user);
       closeAuth();
       router.push(getDashboardPathForRole(result.user.role));
     } catch (error) {
+      if (!mountedRef.current) return;
       if (error instanceof ApiRequestError) {
         if (error.fieldErrors?.email?.[0]) {
           setError("email", { message: error.fieldErrors.email[0] });
@@ -329,6 +337,13 @@ function RegisterForm({
   const { setAuthenticatedUser, closeAuth } = useAuthModal();
   const router = useRouter();
   const [notice, setNotice] = useState<NoticeState>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const {
     register,
     handleSubmit,
@@ -355,6 +370,7 @@ function RegisterForm({
     setNotice(null);
     try {
       const result = await registerUser(values);
+      if (!mountedRef.current) return;
       try {
         const loginRes = await loginUser({
           email: values.workEmail,
@@ -362,13 +378,16 @@ function RegisterForm({
           remember: false,
           expectedRole: values.role as "Freelancer" | "Client",
         });
+        if (!mountedRef.current) return;
         setAuthenticatedUser(loginRes.user);
         closeAuth();
         router.push(getDashboardPathForRole(loginRes.user.role));
       } catch {
+        if (!mountedRef.current) return;
         onRegistered(result.user.email);
       }
     } catch (error) {
+      if (!mountedRef.current) return;
       if (error instanceof ApiRequestError) {
         const fieldMap: Array<[keyof RegisterValues, string | undefined]> = [
           ["fullName", error.fieldErrors?.fullName?.[0] ?? error.fieldErrors?.full_name?.[0]],
@@ -552,18 +571,33 @@ export function AuthModal({ mode, onModeChange, onClose }: AuthModalProps) {
   const triggerRef = useRef<HTMLElement | null>(null);
   const [prefillEmail, setPrefillEmail] = useState<string | undefined>(undefined);
   const [loginNotice, setLoginNotice] = useState<NoticeState>(null);
+  const isOpen = mode !== null;
 
   useEffect(() => {
-    if (!mode) {
+    if (!isOpen) {
       setPrefillEmail(undefined);
       setLoginNotice(null);
       return;
     }
 
-    triggerRef.current = document.activeElement as HTMLElement | null;
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      triggerRef.current?.focus?.();
+      triggerRef.current = null;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!mode) return;
     panelRef.current?.querySelector<HTMLInputElement>("input")?.focus();
+  }, [mode]);
+
+  useEffect(() => {
+    if (!isOpen) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -591,10 +625,8 @@ export function AuthModal({ mode, onModeChange, onClose }: AuthModalProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      triggerRef.current?.focus?.();
     };
-  }, [mode, onClose]);
+  }, [isOpen, onClose]);
 
   return (
     <AnimatePresence>

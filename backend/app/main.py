@@ -11,8 +11,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pymongo.errors import PyMongoError
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.database.connection import close_mongo_client, connect_to_mongo, get_mongo_db, ping_mongo
 from app.database.models import ensure_collections_and_indexes
 from app.routers import (
@@ -25,9 +26,11 @@ from app.routers import (
     conversations,
     files,
     jobs,
+    organizations,
     projects,
     requirements,
     users,
+    workspace,
 )
 from app.services.file_service import cleanup_orphaned_files
 
@@ -89,12 +92,20 @@ async def _periodic_cleanup_loop(interval_minutes: int) -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
     settings = get_settings()
     settings.validate_runtime_settings()
-    settings.upload_path.mkdir(parents=True, exist_ok=True)
-    db = await connect_to_mongo()
-    await ensure_collections_and_indexes(db)
+    await asyncio.to_thread(settings.upload_path.mkdir, parents=True, exist_ok=True)
+    app_instance.state.mongo_schema_ready = False
+    try:
+        db = await connect_to_mongo()
+        await ensure_collections_and_indexes(db)
+        app_instance.state.mongo_schema_ready = True
+    except Exception as exc:
+        logger.error(
+            "Startup MongoDB initialization failed (%s); /health/ready will report unavailable until connected.",
+            type(exc).__name__,
+        )
     cleanup_task = None
     if settings.CLEANUP_INTERVAL_MINUTES > 0 and settings.ENVIRONMENT.strip().lower() != "test":
         cleanup_task = asyncio.create_task(_periodic_cleanup_loop(settings.CLEANUP_INTERVAL_MINUTES))
@@ -123,7 +134,7 @@ def _origin_from_headers(headers: dict[bytes, bytes]) -> str | None:
     return None
 
 
-def _is_allowed_origin(origin: str, settings) -> bool:
+def _is_allowed_origin(origin: str, settings: Settings) -> bool:
     if origin in settings.cors_origin_list:
         return True
     if not settings.is_production and _DEV_ORIGIN_PATTERN.match(origin):
@@ -138,7 +149,7 @@ class SecurityHeadersMiddleware:
         self.app = app
         self.is_production = is_production
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -170,8 +181,15 @@ class SecurityHeadersMiddleware:
                 if uses_auth_cookie:
                     sec_fetch_site = headers_dict.get(b"sec-fetch-site", b"").decode("latin-1").strip().lower()
                     req_origin = _origin_from_headers(headers_dict)
-                    if sec_fetch_site == "cross-site" or (
-                        req_origin and not _is_allowed_origin(req_origin, settings)
+                    missing_origin_cross_site = (
+                        settings.COOKIE_SAMESITE == "none"
+                        and req_origin is None
+                        and sec_fetch_site not in {"same-origin", "same-site"}
+                    )
+                    if (
+                        sec_fetch_site == "cross-site"
+                        or missing_origin_cross_site
+                        or (req_origin and not _is_allowed_origin(req_origin, settings))
                     ):
                         resp = JSONResponse(
                             status_code=403,
@@ -231,6 +249,8 @@ def create_app() -> FastAPI:
         else None
     )
 
+    app.add_middleware(SecurityHeadersMiddleware, is_production=settings.is_production)
+    # Add CORSMiddleware last so it wraps outermost and applies CORS headers on 4xx/5xx responses too.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -238,8 +258,8 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition", "X-Request-ID", "X-BriefReady-Can-Refresh"],
     )
-    app.add_middleware(SecurityHeadersMiddleware, is_production=settings.is_production)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(_request: Request, exc: RequestValidationError):
@@ -266,8 +286,26 @@ def create_app() -> FastAPI:
             headers=exc.headers,
         )
 
+    @app.exception_handler(OverflowError)
+    async def overflow_exception_handler(_request: Request, _exc: OverflowError) -> JSONResponse:
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "Requested resource not found.", "error": "Requested resource not found."},
+        )
+
+    @app.exception_handler(PyMongoError)
+    async def pymongo_exception_handler(_request: Request, exc: PyMongoError) -> JSONResponse:
+        logger.error("MongoDB operation failed: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Database service temporarily unavailable.",
+                "error": "Database service temporarily unavailable.",
+            },
+        )
+
     @app.exception_handler(Exception)
-    async def unhandled_exception_handler(_request: Request, exc: Exception):
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled exception: %s", type(exc).__name__)
         return JSONResponse(
             status_code=500,
@@ -275,7 +313,7 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/health", tags=["System"])
-    def health():
+    def health() -> dict[str, str]:
         return {"status": "ok", "service": settings.APP_NAME}
 
     @app.get("/health/ready", tags=["System"])
@@ -284,7 +322,10 @@ def create_app() -> FastAPI:
             ok = await ping_mongo()
             if not ok:
                 raise RuntimeError("MongoDB ping returned false")
-            settings.upload_path.mkdir(parents=True, exist_ok=True)
+            if not getattr(app.state, "mongo_schema_ready", False):
+                await ensure_collections_and_indexes(get_mongo_db())
+                app.state.mongo_schema_ready = True
+            await asyncio.to_thread(settings.upload_path.mkdir, parents=True, exist_ok=True)
         except Exception as exc:
             logger.error("Readiness check failed: %s", type(exc).__name__)
             return JSONResponse(
@@ -306,6 +347,8 @@ def create_app() -> FastAPI:
     app.include_router(briefs.router, prefix=api_prefix)
     app.include_router(files.router, prefix=api_prefix)
     app.include_router(jobs.router, prefix=api_prefix)
+    app.include_router(organizations.router, prefix=api_prefix)
+    app.include_router(workspace.router, prefix=api_prefix)
 
     return app
 

@@ -5,6 +5,7 @@ import uuid
 
 from fastapi import HTTPException, status
 import jwt
+from pymongo import ReturnDocument
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import DuplicateKeyError
 
@@ -30,9 +31,9 @@ from app.database.models import (
 )
 from app.schemas.auth import LoginRequest, RegisterRequest
 from app.services.email_service import (
-    send_password_reset_email,
-    send_security_notification_email,
-    send_verification_email,
+    send_password_reset_email_async,
+    send_security_notification_email_async,
+    send_verification_email_async,
 )
 
 logger = logging.getLogger("briefready.auth")
@@ -94,7 +95,7 @@ async def register_user(db: AsyncDatabase, payload: RegisterRequest) -> dict[str
         )
 
     raw_verification = await _issue_email_verification(db, user)
-    send_verification_email(user["email"], user["full_name"], raw_verification)
+    await send_verification_email_async(user["email"], user["full_name"], raw_verification)
     return user
 
 
@@ -167,16 +168,39 @@ async def refresh_user_session(
 ) -> tuple[dict[str, Any], str, datetime, str, datetime, int]:
     now = utc_now()
     token_hash = hash_opaque_token(raw_refresh_token)
-    record = clean_doc(await db["refresh_tokens"].find_one({"token_hash": token_hash}))
+    claimed = clean_doc(
+        await db["refresh_tokens"].find_one_and_update(
+            {"token_hash": token_hash, "revoked_at": None},
+            {"$set": {"revoked_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+    )
 
-    if record is None:
+    if claimed is None:
+        existing = clean_doc(await db["refresh_tokens"].find_one({"token_hash": token_hash}))
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid refresh token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        await db["refresh_tokens"].update_many(
+            {"family_id": existing["family_id"], "revoked_at": None},
+            {"$set": {"revoked_at": now}},
+        )
+        await db["users"].update_one({"id": existing["user_id"]}, {"$inc": {"token_version": 1}})
+        logger.warning(
+            "Refresh token reuse detected for user_id=%s family_id=%s",
+            existing["user_id"],
+            existing["family_id"],
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid refresh token.",
+            detail="Refresh token reuse detected. Session revoked.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = clean_doc(await db["users"].find_one({"id": record["user_id"]}))
+    user = clean_doc(await db["users"].find_one({"id": claimed["user_id"]}))
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -184,21 +208,7 @@ async def refresh_user_session(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if record.get("revoked_at") is not None:
-        await db["refresh_tokens"].update_many(
-            {"family_id": record["family_id"], "revoked_at": None},
-            {"$set": {"revoked_at": now}},
-        )
-        await db["users"].update_one({"id": user["id"]}, {"$inc": {"token_version": 1}})
-        logger.warning("Refresh token reuse detected for user_id=%s family_id=%s", user["id"], record["family_id"])
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token reuse detected. Session revoked.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    if _as_utc(record["expires_at"]) <= now:
-        await db["refresh_tokens"].update_one({"id": record["id"]}, {"$set": {"revoked_at": now}})
+    if _as_utc(claimed["expires_at"]) <= now:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token expired. Please sign in again.",
@@ -213,11 +223,11 @@ async def refresh_user_session(
         )
 
     access_token, access_exp, new_raw_refresh, refresh_exp, expires_in, new_refresh_id = await _issue_session_tokens(
-        db, user, remember=True, family_id=record["family_id"]
+        db, user, remember=True, family_id=claimed["family_id"]
     )
     await db["refresh_tokens"].update_one(
-        {"id": record["id"]},
-        {"$set": {"revoked_at": now, "replaced_by_id": new_refresh_id}},
+        {"id": claimed["id"]},
+        {"$set": {"replaced_by_id": new_refresh_id}},
     )
     return user, access_token, access_exp, new_raw_refresh, refresh_exp, expires_in
 
@@ -296,7 +306,7 @@ async def request_password_reset(db: AsyncDatabase, email: str) -> None:
         expires_at=now + timedelta(minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES),
     )
     await insert_doc(db, "password_reset_tokens", doc)
-    send_password_reset_email(user["email"], user["full_name"], raw_token)
+    await send_password_reset_email_async(user["email"], user["full_name"], raw_token)
 
 
 async def reset_password_with_token(db: AsyncDatabase, raw_token: str, new_password: str) -> None:
@@ -329,7 +339,9 @@ async def reset_password_with_token(db: AsyncDatabase, raw_token: str, new_passw
     )
     await db["password_reset_tokens"].update_one({"id": record["id"]}, {"$set": {"used_at": now}})
     await revoke_all_user_sessions(db, user)
-    send_security_notification_email(user["email"], user["full_name"], "Password reset completed")
+    await send_security_notification_email_async(
+        user["email"], user["full_name"], "Password reset completed"
+    )
 
 
 async def change_user_password(
@@ -352,7 +364,9 @@ async def change_user_password(
         {"$set": {"hashed_password": hash_password(new_password), "updated_at": now}},
     )
     await revoke_all_user_sessions(db, user)
-    send_security_notification_email(user["email"], user["full_name"], "Password changed")
+    await send_security_notification_email_async(
+        user["email"], user["full_name"], "Password changed"
+    )
 
 
 async def verify_user_email(db: AsyncDatabase, raw_token: str) -> dict[str, Any]:
@@ -391,4 +405,4 @@ async def resend_verification_email(
         return
 
     raw_token = await _issue_email_verification(db, user)
-    send_verification_email(user["email"], user["full_name"], raw_token)
+    await send_verification_email_async(user["email"], user["full_name"], raw_token)

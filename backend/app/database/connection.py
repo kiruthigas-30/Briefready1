@@ -1,8 +1,10 @@
 import asyncio
 from collections.abc import AsyncGenerator
 import logging
-from typing import Optional
+from typing import Any, Optional
+from urllib.parse import urlparse
 
+import certifi
 from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 
@@ -36,14 +38,19 @@ def get_mongo_client() -> AsyncMongoClient:
         # URI changed (e.g., settings override in tests); replace cleanly.
         _LOOP_CLIENTS.pop(loop_key, None)
 
-    client = AsyncMongoClient(
-        uri,
-        tz_aware=True,
-        connectTimeoutMS=settings.MONGODB_CONNECT_TIMEOUT_MS,
-        serverSelectionTimeoutMS=settings.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
-        maxPoolSize=50,
-        minPoolSize=1,
-    )
+    lower_uri = uri.lower()
+    uses_tls = lower_uri.startswith("mongodb+srv://") or "tls=true" in lower_uri or "ssl=true" in lower_uri
+    client_kwargs: dict[str, Any] = {
+        "tz_aware": True,
+        "connectTimeoutMS": settings.MONGODB_CONNECT_TIMEOUT_MS,
+        "serverSelectionTimeoutMS": settings.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
+        "maxPoolSize": 50,
+        "minPoolSize": 1,
+    }
+    if uses_tls:
+        client_kwargs["tlsCAFile"] = certifi.where()
+
+    client = AsyncMongoClient(uri, **client_kwargs)
     _LOOP_CLIENTS[loop_key] = (client, uri)
     return client
 
@@ -57,7 +64,16 @@ def get_mongo_db(db_name: Optional[str] = None) -> AsyncDatabase:
 async def connect_to_mongo() -> AsyncDatabase:
     settings = get_settings()
     db = get_mongo_db(settings.MONGODB_DB_NAME)
-    await db.command("ping")
+    try:
+        await db.command("ping")
+    except Exception as exc:
+        host = urlparse(settings.mongo_uri).hostname or "<unknown-host>"
+        logger.error(
+            "Failed to connect to MongoDB host=%s (%s). Verify TLS/SSL, cluster status, and Atlas IP allowlist.",
+            host,
+            type(exc).__name__,
+        )
+        raise
     logger.info("Connected to MongoDB database=%s", settings.MONGODB_DB_NAME)
     return db
 

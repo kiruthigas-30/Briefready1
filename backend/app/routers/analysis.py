@@ -16,6 +16,7 @@ from app.schemas.analysis import (
 )
 from app.services.ai_service import (
     AIProviderUnavailableError,
+    _compute_quality_metrics,
     get_provider_status,
     run_project_analysis,
 )
@@ -85,7 +86,7 @@ async def trigger_analysis(
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_RUN)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.ANALYSIS_RUN)
     content, conversation_id = await _resolve_analysis_content(db, project["id"], payload)
 
     try:
@@ -97,6 +98,7 @@ async def trigger_analysis(
             input_type=payload.input_type,
             mode=payload.mode,
             confirm_replace=payload.confirm_replace,
+            user_id=current_user["id"],
         )
     except AIProviderUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
@@ -118,7 +120,7 @@ async def preview_analysis(
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_RUN)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.ANALYSIS_RUN)
     content, conversation_id = await _resolve_analysis_content(db, project["id"], payload)
 
     try:
@@ -130,6 +132,7 @@ async def preview_analysis(
             input_type=payload.input_type,
             mode="preview",
             confirm_replace=False,
+            user_id=current_user["id"],
         )
     except AIProviderUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
@@ -153,7 +156,21 @@ async def queue_analysis_job(
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_RUN)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.ANALYSIS_RUN)
+    active_job = await db["background_jobs"].find_one(
+        {
+            "project_id": project["id"],
+            "job_type": "ai_analysis",
+            "status": {"$in": ["queued", "running"]},
+        },
+        {"id": 1},
+    )
+    if active_job:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An AI analysis job is already running for this project.",
+        )
+
     content, conversation_id = await _resolve_analysis_content(db, project["id"], payload)
     job = await create_job(db, user_id=current_user["id"], project_id=project["id"], job_type="ai_analysis")
     background_tasks.add_task(
@@ -165,6 +182,7 @@ async def queue_analysis_job(
         input_type=payload.input_type,
         mode=payload.mode,
         confirm_replace=payload.confirm_replace,
+        user_id=current_user["id"],
     )
     return job
 
@@ -175,7 +193,7 @@ async def get_latest_analysis(
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.ANALYSIS_READ)
     requirements = [
         clean_doc(d)
         for d in await db["requirements"]
@@ -219,6 +237,10 @@ async def get_latest_analysis(
     }
     snapshot = latest_run.get("result_snapshot", {}) if latest_run else {}
 
+    quality_metrics = snapshot.get("quality_metrics") or _compute_quality_metrics(
+        requirements, ambiguities, conflicts
+    )
+
     return AnalysisResultResponse(
         project_id=project["id"],
         project_summary=latest_run["summary"] if latest_run else project["project_description"],
@@ -233,6 +255,12 @@ async def get_latest_analysis(
         clarification_questions=questions,
         assumptions=list(snapshot.get("assumptions") or []),
         recommendations=list(snapshot.get("recommendations") or []),
+        constraints=list(snapshot.get("constraints") or []),
+        dependencies=list(snapshot.get("dependencies") or []),
+        user_roles=list(snapshot.get("user_roles") or []),
+        risks=list(snapshot.get("risks") or []),
+        acceptance_criteria=list(snapshot.get("acceptance_criteria") or []),
+        quality_metrics=quality_metrics,
         counts=counts,
     )
 
@@ -243,11 +271,23 @@ async def get_analysis_history(
     current_user: dict[str, Any] = Depends(require_permission(Permission.ANALYSIS_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.ANALYSIS_READ)
     docs = (
         await db["analysis_runs"]
         .find({"project_id": project["id"]})
         .sort("created_at", DESCENDING)
         .to_list(length=None)
     )
-    return [clean_doc(d) for d in docs]
+    items: list[dict[str, Any]] = []
+    for raw in docs:
+        cleaned = clean_doc(raw)
+        if not cleaned:
+            continue
+        snap = cleaned.get("result_snapshot") or {}
+        cleaned["quality_metrics"] = snap.get("quality_metrics") or {}
+        cleaned["constraints"] = list(snap.get("constraints") or [])
+        cleaned["dependencies"] = list(snap.get("dependencies") or [])
+        cleaned["user_roles"] = list(snap.get("user_roles") or [])
+        cleaned["risks"] = list(snap.get("risks") or [])
+        items.append(cleaned)
+    return items

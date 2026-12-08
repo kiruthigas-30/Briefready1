@@ -63,7 +63,7 @@ def test_project_crud_and_ownership(client: TestClient, auth_headers: dict[str, 
             "password": "Password123!",
             "confirmPassword": "Password123!",
             "workspaceName": "Bob Co",
-            "role": "Development Team",
+            "role": "Freelancer",
             "terms": True,
         },
     )

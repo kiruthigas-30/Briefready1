@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from pathlib import Path
 from typing import Iterable
@@ -40,17 +41,12 @@ def delete_stored_files(stored_filenames: Iterable[str]) -> int:
     return removed
 
 
-async def cleanup_orphaned_files(db: AsyncDatabase) -> dict[str, int]:
-    """Delete only disk files in UPLOAD_DIR without DB uploaded_files references, plus expired auth tokens."""
-    settings = get_settings()
-    root = settings.upload_path
+async def delete_stored_files_async(stored_filenames: Iterable[str]) -> int:
+    return await asyncio.to_thread(delete_stored_files, list(stored_filenames))
+
+
+def _scan_and_remove_orphans(root: Path, referenced: set[str]) -> int:
     root.mkdir(parents=True, exist_ok=True)
-
-    referenced: set[str] = set()
-    async for row in db["uploaded_files"].find({}, {"stored_filename": 1}):
-        if row.get("stored_filename"):
-            referenced.add(row["stored_filename"])
-
     orphans_removed = 0
     for entry in root.iterdir():
         if not entry.is_file() or entry.name == ".gitkeep":
@@ -61,12 +57,28 @@ async def cleanup_orphaned_files(db: AsyncDatabase) -> dict[str, int]:
                 orphans_removed += 1
             except OSError as exc:
                 logger.warning("Failed to remove orphan upload (%s): %s", entry.name, type(exc).__name__)
+    return orphans_removed
+
+
+async def cleanup_orphaned_files(db: AsyncDatabase) -> dict[str, int]:
+    """Delete only disk files in UPLOAD_DIR without DB uploaded_files references, plus expired auth tokens."""
+    settings = get_settings()
+    root = settings.upload_path
+
+    referenced: set[str] = set()
+    async for row in db["uploaded_files"].find({}, {"stored_filename": 1}):
+        if row.get("stored_filename"):
+            referenced.add(row["stored_filename"])
+
+    orphans_removed = await asyncio.to_thread(_scan_and_remove_orphans, root, referenced)
 
     now = utc_now()
-    r1 = await db["revoked_tokens"].delete_many({"expires_at": {"$lt": now}})
-    r2 = await db["refresh_tokens"].delete_many({"expires_at": {"$lt": now}})
-    r3 = await db["password_reset_tokens"].delete_many({"expires_at": {"$lt": now}})
-    r4 = await db["email_verification_tokens"].delete_many({"expires_at": {"$lt": now}})
+    r1, r2, r3, r4 = await asyncio.gather(
+        db["revoked_tokens"].delete_many({"expires_at": {"$lt": now}}),
+        db["refresh_tokens"].delete_many({"expires_at": {"$lt": now}}),
+        db["password_reset_tokens"].delete_many({"expires_at": {"$lt": now}}),
+        db["email_verification_tokens"].delete_many({"expires_at": {"$lt": now}}),
+    )
 
     return {
         "orphan_files_removed": orphans_removed,

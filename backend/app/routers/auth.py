@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import Body, APIRouter, Depends, HTTPException, Request, Response, status
@@ -13,7 +14,7 @@ from app.core.dependencies import (
     extract_token,
     get_current_user,
 )
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, hash_opaque_token
 from app.database.connection import get_db
 from app.database.models import clean_doc
 from app.schemas.auth import (
@@ -50,9 +51,9 @@ def _set_auth_cookies(
     response: Response,
     current_settings: Settings,
     access_token: str,
-    access_exp,
+    access_exp: datetime,
     raw_refresh: str,
-    refresh_exp,
+    refresh_exp: datetime,
     *,
     remember: bool,
 ) -> None:
@@ -64,8 +65,8 @@ def _set_auth_cookies(
         "secure": current_settings.cookie_secure,
         "path": "/",
     }
-    if current_settings.COOKIE_DOMAIN:
-        access_kwargs["domain"] = current_settings.COOKIE_DOMAIN
+    if current_settings.cookie_domain:
+        access_kwargs["domain"] = current_settings.cookie_domain
     if remember:
         access_kwargs["expires"] = access_exp
     response.set_cookie(**access_kwargs)
@@ -78,14 +79,14 @@ def _set_auth_cookies(
         "secure": current_settings.cookie_secure,
         "path": "/api/auth",
     }
-    if current_settings.COOKIE_DOMAIN:
-        refresh_kwargs["domain"] = current_settings.COOKIE_DOMAIN
+    if current_settings.cookie_domain:
+        refresh_kwargs["domain"] = current_settings.cookie_domain
     if remember:
         refresh_kwargs["expires"] = refresh_exp
     response.set_cookie(**refresh_kwargs)
 
 
-def _clear_auth_cookies(response: Response, current_settings: Settings) -> None:
+def clear_auth_cookies(response: Response, current_settings: Settings) -> None:
     for key, path in (
         (current_settings.COOKIE_NAME, "/"),
         (current_settings.REFRESH_COOKIE_NAME, "/api/auth"),
@@ -97,9 +98,12 @@ def _clear_auth_cookies(response: Response, current_settings: Settings) -> None:
             "secure": current_settings.cookie_secure,
             "path": path,
         }
-        if current_settings.COOKIE_DOMAIN:
-            delete_kwargs["domain"] = current_settings.COOKIE_DOMAIN
+        if current_settings.cookie_domain:
+            delete_kwargs["domain"] = current_settings.cookie_domain
         response.delete_cookie(**delete_kwargs)
+
+
+_clear_auth_cookies = clear_auth_cookies
 
 
 @router.post(
@@ -279,10 +283,16 @@ async def resend_verification(
         try:
             decoded = decode_access_token(token)
             sub = decoded.get("sub")
-            if sub:
-                current_user = clean_doc(
-                    await db["users"].find_one({"id": int(sub)})
-                )
+            jti = decoded.get("jti")
+            tv = decoded.get("tv")
+            if sub and jti:
+                revoked = await db["revoked_tokens"].find_one({"jti": jti}, {"_id": 1})
+                if revoked is None:
+                    candidate = clean_doc(await db["users"].find_one({"id": int(sub)}))
+                    if candidate and (
+                        tv is None or int(tv) == int(candidate.get("token_version", 1))
+                    ):
+                        current_user = candidate
         except (jwt.InvalidTokenError, TypeError, ValueError):
             current_user = None
 
@@ -301,14 +311,34 @@ async def me(current_user: dict[str, Any] = Depends(get_current_user)):
     )
 
 
+async def _has_valid_refresh_cookie(db: AsyncDatabase, request: Request) -> bool:
+    raw_refresh = request.cookies.get(get_settings().REFRESH_COOKIE_NAME)
+    if not raw_refresh:
+        return False
+    record = await db["refresh_tokens"].find_one({"token_hash": hash_opaque_token(raw_refresh)})
+    if not record or record.get("revoked_at") is not None:
+        return False
+    expires_at = record.get("expires_at")
+    if not isinstance(expires_at, datetime):
+        return False
+    exp_utc = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at.astimezone(timezone.utc)
+    if exp_utc <= datetime.now(timezone.utc):
+        return False
+    user = await db["users"].find_one({"id": record["user_id"]}, {"_id": 1})
+    return user is not None
+
+
 @router.get("/session", response_model=MeResponse, summary="Non-failing authentication status check")
 async def session_status(
     request: Request,
+    response: Response,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncDatabase = Depends(get_db),
 ):
     token = extract_token(request, credentials)
     if not token:
+        if await _has_valid_refresh_cookie(db, request):
+            response.headers["X-BriefReady-Can-Refresh"] = "true"
         return MeResponse(authenticated=False, user=None)
 
     try:
@@ -316,6 +346,8 @@ async def session_status(
         sub = payload.get("sub")
         jti = payload.get("jti")
         if not sub or not jti:
+            if await _has_valid_refresh_cookie(db, request):
+                response.headers["X-BriefReady-Can-Refresh"] = "true"
             return MeResponse(authenticated=False, user=None)
         if await db["revoked_tokens"].find_one({"jti": jti}, {"_id": 1}) is not None:
             return MeResponse(authenticated=False, user=None)
@@ -327,4 +359,6 @@ async def session_status(
             return MeResponse(authenticated=False, user=None)
         return MeResponse(authenticated=True, user=UserResponse.model_validate(user))
     except (jwt.InvalidTokenError, TypeError, ValueError):
+        if await _has_valid_refresh_cookie(db, request):
+            response.headers["X-BriefReady-Can-Refresh"] = "true"
         return MeResponse(authenticated=False, user=None)

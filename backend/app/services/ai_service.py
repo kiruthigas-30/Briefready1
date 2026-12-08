@@ -2,12 +2,13 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable, Optional
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
-from pymongo import ASCENDING, DESCENDING
+from pymongo import ASCENDING, DESCENDING, UpdateOne
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.core.config import get_settings
@@ -20,9 +21,12 @@ from app.database.models import (
     RequirementDocument,
     clean_doc,
     insert_doc,
+    insert_docs,
     next_id,
+    reserve_ids,
     utc_now,
 )
+from app.services.activity_service import record_activity
 from app.services.ambiguity_service import deterministic_detect_ambiguities
 from app.services.conflict_service import deterministic_detect_conflicts
 from app.services.extraction_service import deterministic_extract_requirements
@@ -44,6 +48,7 @@ class AIRequirementItem(BaseModel):
     confidence_score: float = Field(default=0.75, ge=0.0, le=1.0)
     status: str = "confirmed"
     source_reference: Optional[str] = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
     question: Optional[str] = None
     reason: Optional[str] = None
 
@@ -78,6 +83,11 @@ class AIAnalysisPayload(BaseModel):
     clarification_questions: list[AIClarificationItem] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+    user_roles: list[str] = Field(default_factory=list)
+    risks: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
 
     def total_requirement_items(self) -> int:
         bucket_count = sum(len(items) for items in self.requirements.values())
@@ -192,6 +202,7 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
 
 
 _RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
+_PROVIDER_HEALTH_LOCK = threading.Lock()
 _PROVIDER_HEALTH: dict[str, Any] = {
     "last_provider": None,
     "last_status": "idle",
@@ -203,6 +214,8 @@ _PROVIDER_HEALTH: dict[str, Any] = {
 def get_provider_status() -> dict[str, Any]:
     """Return provider configuration and recent health without exposing secrets."""
     settings = get_settings()
+    with _PROVIDER_HEALTH_LOCK:
+        health_snapshot = dict(_PROVIDER_HEALTH)
     return {
         "configured_provider": settings.AI_PROVIDER,
         "allow_fallback": settings.ALLOW_AI_FALLBACK,
@@ -212,13 +225,14 @@ def get_provider_status() -> dict[str, Any]:
         "openai_model": settings.OPENAI_MODEL,
         "timeout_seconds": settings.AI_TIMEOUT_SECONDS,
         "max_retries": settings.AI_MAX_RETRIES,
-        **_PROVIDER_HEALTH,
+        **health_snapshot,
     }
 
 
 def _run_with_retries(fn: Callable[[], Any], *, max_retries: int, backoff_seconds: float, is_test: bool) -> Any:
     attempts = max(1, max_retries + 1)
     for attempt in range(attempts):
+        delay = backoff_seconds * (2**attempt)
         try:
             return fn()
         except httpx.TimeoutException:
@@ -227,12 +241,19 @@ def _run_with_retries(fn: Callable[[], Any], *, max_retries: int, backoff_second
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in _RETRYABLE_STATUS_CODES or attempt >= attempts - 1:
                 raise
+            resp_headers = getattr(exc.response, "headers", None)
+            retry_after = resp_headers.get("retry-after") if resp_headers else None
+            if retry_after:
+                try:
+                    delay = min(5.0, max(0.0, float(retry_after)))
+                except ValueError:
+                    pass
         except httpx.TransportError:
             if attempt >= attempts - 1:
                 raise
-        if not is_test and backoff_seconds > 0:
-            time.sleep(backoff_seconds * (2**attempt))
-    return fn()
+        if not is_test and delay > 0:
+            time.sleep(delay)
+    raise RuntimeError("Unreachable retry state.")
 
 
 def _call_gemini(text: str, api_key: str, model: str, timeout: int) -> tuple[dict[str, Any], str]:
@@ -294,10 +315,98 @@ def _call_openai_compatible(
     return _extract_json_object(content)
 
 
+def _extract_auxiliary_signals(text: str) -> dict[str, list[str]]:
+    low = text.lower()
+    user_roles: list[str] = []
+    for role_kw, label in (
+        ("admin", "Administrators"),
+        ("customer", "Customers"),
+        ("client", "Clients"),
+        ("reviewer", "Reviewers"),
+        ("developer", "Development Team"),
+        ("manager", "Project Managers"),
+        ("user", "End Users"),
+    ):
+        if role_kw in low:
+            user_roles.append(label)
+
+    constraints: list[str] = []
+    if any(k in low for k in ("gdpr", "soc2", "hipaa", "pci", "compliance")):
+        constraints.append("Regulatory/security compliance mentioned in source notes.")
+    if any(k in low for k in ("budget", "$", "usd", "inr", "deadline", "launch", "milestone")):
+        constraints.append("Schedule or budget limits referenced; confirm explicit milestones.")
+    if any(k in low for k in ("wcag", "accessibility", "mobile", "responsive")):
+        constraints.append("Responsive UI / accessibility support expected across target devices.")
+
+    dependencies: list[str] = []
+    for dep_kw, dep_label in (
+        ("stripe", "Stripe payment gateway API"),
+        ("paypal", "PayPal checkout integration"),
+        ("oauth", "OAuth / SSO identity provider"),
+        ("google", "Google third-party integration"),
+        ("email", "Transactional email / SMTP provider"),
+        ("pdf", "PDF export engine"),
+    ):
+        if dep_kw in low:
+            dependencies.append(dep_label)
+
+    risks: list[str] = []
+    if any(k in low for k in ("asap", "fast", "quickly", "scalable", "seamless")):
+        risks.append("Vague performance or timeline wording can cause delivery scope creep.")
+    if "offline" in low and ("real-time" in low or "live" in low):
+        risks.append("Conflicting offline vs real-time expectations require architecture sign-off.")
+
+    return {
+        "user_roles": unique_nonempty(user_roles) or ["End Users / Stakeholders"],
+        "constraints": unique_nonempty(constraints),
+        "dependencies": unique_nonempty(dependencies),
+        "risks": unique_nonempty(risks),
+    }
+
+
+def _compute_quality_metrics(
+    requirements: list[dict[str, Any]],
+    ambiguities: list[dict[str, Any]],
+    conflicts: list[dict[str, Any]],
+    *,
+    duplicate_count: int = 0,
+) -> dict[str, Any]:
+    total = max(1, len(requirements))
+    confirmed = sum(1 for r in requirements if r.get("status") in {"confirmed", "validated"})
+    unclear = sum(1 for r in requirements if r.get("status") == "unclear")
+    missing = sum(1 for r in requirements if r.get("status") == "missing")
+    with_criteria = sum(1 for r in requirements if r.get("acceptance_criteria"))
+    clarity = round(max(0.15, min(1.0, 1.0 - (len(ambiguities) * 0.12) - (unclear * 0.08))), 2)
+    completeness = round(max(0.15, min(1.0, (confirmed / total) * (1.0 - min(0.5, missing * 0.1)))), 2)
+    testability = round(max(0.2, min(1.0, (confirmed + with_criteria * 0.5) / total)), 2)
+
+    warnings: list[str] = []
+    if len(ambiguities) > 0:
+        warnings.append(f"{len(ambiguities)} ambiguous phrase(s) need measurable criteria.")
+    if len(conflicts) > 0:
+        warnings.append(f"{len(conflicts)} potential conflict(s) detected across statements.")
+    if missing > 0:
+        warnings.append(f"{missing} essential project area(s) are currently unspecified.")
+    if duplicate_count > 0:
+        warnings.append(f"{duplicate_count} duplicate requirement candidate(s) deduplicated.")
+
+    return {
+        "clarity_score": clarity,
+        "completeness_score": completeness,
+        "testability_score": testability,
+        "duplicate_count": duplicate_count,
+        "conflict_count": len(conflicts),
+        "ambiguity_count": len(ambiguities),
+        "missing_count": missing,
+        "warnings": warnings,
+    }
+
+
 def _run_deterministic_analysis(text: str) -> AIAnalysisPayload:
     extracted = deterministic_extract_requirements(text)
     ambiguities = deterministic_detect_ambiguities(text)
     conflicts = deterministic_detect_conflicts(text)
+    aux = _extract_auxiliary_signals(text)
 
     clarifications: list[dict[str, Any]] = []
     seen_q: set[str] = set()
@@ -326,6 +435,13 @@ def _run_deterministic_analysis(text: str) -> AIAnalysisPayload:
                 }
             )
 
+    acceptance_criteria = unique_nonempty(
+        [
+            f"{item['requirement_title']}: verify testable completion before sign-off."
+            for item in extracted["requirements"].get("functional", [])[:5]
+        ]
+    )
+
     raw_payload = {
         "project_summary": extracted["project_summary"],
         "requirements": extracted["requirements"],
@@ -335,6 +451,11 @@ def _run_deterministic_analysis(text: str) -> AIAnalysisPayload:
         "clarification_questions": clarifications,
         "assumptions": extracted["assumptions"],
         "recommendations": extracted["recommendations"],
+        "constraints": aux["constraints"],
+        "dependencies": aux["dependencies"],
+        "user_roles": aux["user_roles"],
+        "risks": aux["risks"],
+        "acceptance_criteria": acceptance_criteria,
     }
     return AIAnalysisPayload.model_validate(raw_payload)
 
@@ -409,15 +530,17 @@ def analyse_text_with_provider(text: str) -> tuple[AIAnalysisPayload, str, bool,
                     is_test=(settings.ENVIRONMENT.strip().lower() == "test"),
                 )
                 validated = _validate_nonempty_ai_payload(raw)
-                _PROVIDER_HEALTH.update(
-                    {"last_provider": f"gemini:{actual_model}", "last_status": "ok", "last_error": None}
-                )
+                with _PROVIDER_HEALTH_LOCK:
+                    _PROVIDER_HEALTH.update(
+                        {"last_provider": f"gemini:{actual_model}", "last_status": "ok", "last_error": None}
+                    )
                 return validated, f"gemini:{actual_model}", False, None
             except Exception as exc:
                 fallback_reason = _describe_provider_error("Gemini", exc, settings.GEMINI_MODEL)
-                _PROVIDER_HEALTH.update(
-                    {"last_provider": f"gemini:{settings.GEMINI_MODEL}", "last_status": "error", "last_error": fallback_reason}
-                )
+                with _PROVIDER_HEALTH_LOCK:
+                    _PROVIDER_HEALTH.update(
+                        {"last_provider": f"gemini:{settings.GEMINI_MODEL}", "last_status": "error", "last_error": fallback_reason}
+                    )
                 logger.warning("Gemini analysis failed: %s", fallback_reason)
 
     elif attempt_openai:
@@ -439,15 +562,17 @@ def analyse_text_with_provider(text: str) -> tuple[AIAnalysisPayload, str, bool,
                     is_test=(settings.ENVIRONMENT.strip().lower() == "test"),
                 )
                 validated = _validate_nonempty_ai_payload(raw)
-                _PROVIDER_HEALTH.update(
-                    {"last_provider": f"openai:{settings.OPENAI_MODEL}", "last_status": "ok", "last_error": None}
-                )
+                with _PROVIDER_HEALTH_LOCK:
+                    _PROVIDER_HEALTH.update(
+                        {"last_provider": f"openai:{settings.OPENAI_MODEL}", "last_status": "ok", "last_error": None}
+                    )
                 return validated, f"openai:{settings.OPENAI_MODEL}", False, None
             except Exception as exc:
                 fallback_reason = _describe_provider_error("OpenAI", exc, settings.OPENAI_MODEL)
-                _PROVIDER_HEALTH.update(
-                    {"last_provider": f"openai:{settings.OPENAI_MODEL}", "last_status": "error", "last_error": fallback_reason}
-                )
+                with _PROVIDER_HEALTH_LOCK:
+                    _PROVIDER_HEALTH.update(
+                        {"last_provider": f"openai:{settings.OPENAI_MODEL}", "last_status": "error", "last_error": fallback_reason}
+                    )
                 logger.warning("OpenAI analysis failed: %s", fallback_reason)
 
     else:
@@ -462,9 +587,10 @@ def analyse_text_with_provider(text: str) -> tuple[AIAnalysisPayload, str, bool,
             fallback_reason or "AI analysis provider is unavailable."
         )
 
-    _PROVIDER_HEALTH.update(
-        {"last_provider": "deterministic_fallback", "last_status": "fallback", "last_error": fallback_reason}
-    )
+    with _PROVIDER_HEALTH_LOCK:
+        _PROVIDER_HEALTH.update(
+            {"last_provider": "deterministic_fallback", "last_status": "fallback", "last_error": fallback_reason}
+        )
     logger.info("Using deterministic fallback for analysis: %s", fallback_reason)
     return _run_deterministic_analysis(text), "deterministic_fallback", True, fallback_reason
 
@@ -498,6 +624,7 @@ async def run_project_analysis(
     *,
     mode: str = "safe_merge",
     confirm_replace: bool = False,
+    user_id: Optional[int] = None,
 ) -> dict[str, Any]:
     if mode == "replace" and not confirm_replace:
         raise ValueError(
@@ -562,6 +689,8 @@ async def run_project_analysis(
                         "confidence_score": float(item.confidence_score),
                         "status": _normalize_status(item.status),
                         "source_reference": item.source_reference,
+                        "acceptance_criteria": unique_nonempty(item.acceptance_criteria),
+                        "manually_edited": False,
                         "created_at": now,
                         "updated_at": now,
                     }
@@ -581,6 +710,8 @@ async def run_project_analysis(
                     "confidence_score": float(miss.confidence_score),
                     "status": "missing",
                     "source_reference": miss.source_reference,
+                    "acceptance_criteria": unique_nonempty(miss.acceptance_criteria),
+                    "manually_edited": False,
                     "created_at": now,
                     "updated_at": now,
                 }
@@ -636,6 +767,14 @@ async def run_project_analysis(
         }
         assumptions = unique_nonempty(payload.assumptions)
         recommendations = unique_nonempty(payload.recommendations)
+        constraints = unique_nonempty(payload.constraints)
+        dependencies = unique_nonempty(payload.dependencies)
+        user_roles = unique_nonempty(payload.user_roles)
+        risks = unique_nonempty(payload.risks)
+        acceptance_criteria = unique_nonempty(payload.acceptance_criteria)
+        quality_metrics = _compute_quality_metrics(
+            preview_reqs, preview_ambs, preview_confs
+        )
 
         run_doc = AnalysisRunDocument(
             id=await next_id(db, "analysis_runs"),
@@ -651,12 +790,29 @@ async def run_project_analysis(
                 "counts": preview_counts,
                 "assumptions": assumptions,
                 "recommendations": recommendations,
+                "constraints": constraints,
+                "dependencies": dependencies,
+                "user_roles": user_roles,
+                "risks": risks,
+                "acceptance_criteria": acceptance_criteria,
+                "quality_metrics": quality_metrics,
                 "fallback_reason": fallback_reason,
                 "mode": "preview",
             },
             created_at=now,
         )
         await insert_doc(db, "analysis_runs", run_doc)
+        await record_activity(
+            db,
+            user_id=user_id,
+            project_id=project_id,
+            organization_id=project.get("organization_id"),
+            action="analysis_previewed",
+            entity_type="analysis_run",
+            entity_id=run_doc.id,
+            summary=f"Previewed analysis v{next_version} for '{project['project_name']}'.",
+            metadata={"provider": provider_label, "is_fallback": is_fallback},
+        )
         duration_ms = int((time.monotonic() - started) * 1000)
         _PROVIDER_HEALTH["last_duration_ms"] = duration_ms
         logger.info(
@@ -680,6 +836,12 @@ async def run_project_analysis(
             "clarification_questions": preview_qs,
             "assumptions": assumptions,
             "recommendations": recommendations,
+            "constraints": constraints,
+            "dependencies": dependencies,
+            "user_roles": user_roles,
+            "risks": risks,
+            "acceptance_criteria": acceptance_criteria,
+            "quality_metrics": quality_metrics,
             "counts": preview_counts,
         }
 
@@ -700,7 +862,10 @@ async def run_project_analysis(
             .find(
                 {
                     "project_id": project_id,
-                    "status": {"$in": ["confirmed", "validated", "pending_review"]},
+                    "$or": [
+                        {"status": {"$in": ["confirmed", "validated", "pending_review"]}},
+                        {"manually_edited": True},
+                    ],
                 }
             )
             .sort("id", ASCENDING)
@@ -753,57 +918,80 @@ async def run_project_analysis(
         ("business", payload.requirements.get("business", [])),
     ]
 
+    pending_reqs_specs: list[dict[str, Any]] = []
+    seen_req_titles: set[str] = set(req_by_title.keys())
     for default_type, items in all_buckets:
         for item in items:
             title_key = item.requirement_title.strip().lower()
-            if title_key in req_by_title:
+            if title_key in seen_req_titles:
                 continue
-            req_doc = RequirementDocument(
-                id=await next_id(db, "requirements"),
+            seen_req_titles.add(title_key)
+            pending_reqs_specs.append(
+                {
+                    "title_key": title_key,
+                    "requirement_title": item.requirement_title.strip(),
+                    "requirement_description": item.requirement_description.strip(),
+                    "requirement_type": _normalize_req_type(item.requirement_type or default_type),
+                    "category": item.category.strip() or "Functional",
+                    "priority": _normalize_priority(item.priority),
+                    "confidence_score": float(item.confidence_score),
+                    "status": _normalize_status(item.status),
+                    "source_reference": item.source_reference,
+                    "acceptance_criteria": unique_nonempty(item.acceptance_criteria),
+                }
+            )
+    for miss in payload.missing_requirements:
+        title_key = miss.requirement_title.strip().lower()
+        if title_key in seen_req_titles:
+            continue
+        seen_req_titles.add(title_key)
+        pending_reqs_specs.append(
+            {
+                "title_key": title_key,
+                "requirement_title": miss.requirement_title.strip(),
+                "requirement_description": miss.requirement_description.strip(),
+                "requirement_type": _normalize_req_type(miss.requirement_type),
+                "category": miss.category.strip() or "Missing",
+                "priority": _normalize_priority(miss.priority),
+                "confidence_score": float(miss.confidence_score),
+                "status": "missing",
+                "source_reference": miss.source_reference,
+                "acceptance_criteria": unique_nonempty(miss.acceptance_criteria),
+            }
+        )
+
+    if pending_reqs_specs:
+        first_req_id = await reserve_ids(db, "requirements", len(pending_reqs_specs))
+        req_models = [
+            RequirementDocument(
+                id=first_req_id + idx,
                 project_id=project_id,
                 conversation_id=conversation["id"],
-                requirement_title=item.requirement_title.strip(),
-                requirement_description=item.requirement_description.strip(),
-                requirement_type=_normalize_req_type(item.requirement_type or default_type),
-                category=item.category.strip() or "Functional",
-                priority=_normalize_priority(item.priority),
-                confidence_score=float(item.confidence_score),
-                status=_normalize_status(item.status),
-                source_reference=item.source_reference,
+                requirement_title=spec["requirement_title"],
+                requirement_description=spec["requirement_description"],
+                requirement_type=spec["requirement_type"],
+                category=spec["category"],
+                priority=spec["priority"],
+                confidence_score=spec["confidence_score"],
+                status=spec["status"],
+                source_reference=spec["source_reference"],
+                acceptance_criteria=spec["acceptance_criteria"],
                 created_at=now,
                 updated_at=now,
             )
-            req = await insert_doc(db, "requirements", req_doc)
+            for idx, spec in enumerate(pending_reqs_specs)
+        ]
+        inserted_reqs = await insert_docs(db, "requirements", req_models)
+        for req in inserted_reqs:
             created_requirements.append(req)
-            req_by_title[title_key] = req
+            req_by_title[req["requirement_title"].strip().lower()] = req
             if req.get("source_reference"):
                 req_by_source[req["source_reference"].strip().lower()] = req
 
-    for miss in payload.missing_requirements:
-        title_key = miss.requirement_title.strip().lower()
-        if title_key in req_by_title:
-            continue
-        req_doc = RequirementDocument(
-            id=await next_id(db, "requirements"),
-            project_id=project_id,
-            conversation_id=conversation["id"],
-            requirement_title=miss.requirement_title.strip(),
-            requirement_description=miss.requirement_description.strip(),
-            requirement_type=_normalize_req_type(miss.requirement_type),
-            category=miss.category.strip() or "Missing",
-            priority=_normalize_priority(miss.priority),
-            confidence_score=float(miss.confidence_score),
-            status="missing",
-            source_reference=miss.source_reference,
-            created_at=now,
-            updated_at=now,
-        )
-        req = await insert_doc(db, "requirements", req_doc)
-        created_requirements.append(req)
-        req_by_title[title_key] = req
-
     seen_ambiguities = {a["ambiguous_statement"].strip().lower() for a in preserved_ambiguities}
     created_ambiguities: list[dict[str, Any]] = list(preserved_ambiguities)
+    pending_amb_specs: list[dict[str, Any]] = []
+    req_status_updates: list[UpdateOne] = []
     for amb in payload.ambiguities:
         stmt_key = amb.ambiguous_statement.strip().lower()
         if stmt_key in seen_ambiguities:
@@ -819,44 +1007,74 @@ async def run_project_analysis(
             and matched_req["id"] not in preserved_id_set
         ):
             matched_req["status"] = "unclear"
-            await db["requirements"].update_one(
-                {"id": matched_req["id"]},
-                {"$set": {"status": "unclear", "updated_at": now}},
+            req_status_updates.append(
+                UpdateOne({"id": matched_req["id"]}, {"$set": {"status": "unclear", "updated_at": now}})
             )
-        amb_doc = AmbiguityDocument(
-            id=await next_id(db, "ambiguities"),
-            project_id=project_id,
-            requirement_id=matched_req["id"] if matched_req else None,
-            ambiguous_statement=amb.ambiguous_statement.strip(),
-            explanation=amb.explanation.strip(),
-            suggested_clarification=amb.suggested_clarification.strip(),
-            severity=_normalize_priority(amb.severity),
-            resolution_status="open",
-            created_at=now,
+        pending_amb_specs.append(
+            {
+                "requirement_id": matched_req["id"] if matched_req else None,
+                "ambiguous_statement": amb.ambiguous_statement.strip(),
+                "explanation": amb.explanation.strip(),
+                "suggested_clarification": amb.suggested_clarification.strip(),
+                "severity": _normalize_priority(amb.severity),
+            }
         )
-        created_ambiguities.append(await insert_doc(db, "ambiguities", amb_doc))
+
+    if req_status_updates:
+        await db["requirements"].bulk_write(req_status_updates)
+    if pending_amb_specs:
+        first_amb_id = await reserve_ids(db, "ambiguities", len(pending_amb_specs))
+        amb_models = [
+            AmbiguityDocument(
+                id=first_amb_id + idx,
+                project_id=project_id,
+                requirement_id=spec["requirement_id"],
+                ambiguous_statement=spec["ambiguous_statement"],
+                explanation=spec["explanation"],
+                suggested_clarification=spec["suggested_clarification"],
+                severity=spec["severity"],
+                resolution_status="open",
+                created_at=now,
+            )
+            for idx, spec in enumerate(pending_amb_specs)
+        ]
+        created_ambiguities.extend(await insert_docs(db, "ambiguities", amb_models))
 
     seen_conflicts = {c["conflicting_statement"].strip().lower() for c in preserved_conflicts}
     created_conflicts: list[dict[str, Any]] = list(preserved_conflicts)
+    pending_conf_specs: list[dict[str, Any]] = []
     for conf in payload.conflicts:
         conf_key = conf.conflicting_statement.strip().lower()
         if conf_key in seen_conflicts:
             continue
         seen_conflicts.add(conf_key)
-        conf_doc = ConflictDocument(
-            id=await next_id(db, "conflicts"),
-            project_id=project_id,
-            requirement_id=None,
-            conflicting_statement=conf.conflicting_statement.strip(),
-            explanation=conf.explanation.strip(),
-            severity=_normalize_priority(conf.severity),
-            resolution_status="open",
-            created_at=now,
+        pending_conf_specs.append(
+            {
+                "conflicting_statement": conf.conflicting_statement.strip(),
+                "explanation": conf.explanation.strip(),
+                "severity": _normalize_priority(conf.severity),
+            }
         )
-        created_conflicts.append(await insert_doc(db, "conflicts", conf_doc))
+    if pending_conf_specs:
+        first_conf_id = await reserve_ids(db, "conflicts", len(pending_conf_specs))
+        conf_models = [
+            ConflictDocument(
+                id=first_conf_id + idx,
+                project_id=project_id,
+                requirement_id=None,
+                conflicting_statement=spec["conflicting_statement"],
+                explanation=spec["explanation"],
+                severity=spec["severity"],
+                resolution_status="open",
+                created_at=now,
+            )
+            for idx, spec in enumerate(pending_conf_specs)
+        ]
+        created_conflicts.extend(await insert_docs(db, "conflicts", conf_models))
 
     created_questions: list[dict[str, Any]] = list(preserved_questions)
     seen_questions: set[str] = {q["question"].strip().lower() for q in preserved_questions}
+    pending_question_specs: list[dict[str, Any]] = []
     for cq in payload.clarification_questions:
         q_text = cq.question.strip()
         if not q_text or q_text.lower() in seen_questions:
@@ -871,18 +1089,29 @@ async def run_project_analysis(
                 (r for r in created_requirements if r["status"] in {"unclear", "missing"}),
                 None,
             )
-
-        q_doc = ClarificationQuestionDocument(
-            id=await next_id(db, "clarification_questions"),
-            project_id=project_id,
-            requirement_id=linked_req["id"] if linked_req else None,
-            question=q_text,
-            reason=cq.reason.strip(),
-            status="pending",
-            created_at=now,
-            updated_at=now,
+        pending_question_specs.append(
+            {
+                "requirement_id": linked_req["id"] if linked_req else None,
+                "question": q_text,
+                "reason": cq.reason.strip(),
+            }
         )
-        created_questions.append(await insert_doc(db, "clarification_questions", q_doc))
+    if pending_question_specs:
+        first_q_id = await reserve_ids(db, "clarification_questions", len(pending_question_specs))
+        q_models = [
+            ClarificationQuestionDocument(
+                id=first_q_id + idx,
+                project_id=project_id,
+                requirement_id=spec["requirement_id"],
+                question=spec["question"],
+                reason=spec["reason"],
+                status="pending",
+                created_at=now,
+                updated_at=now,
+            )
+            for idx, spec in enumerate(pending_question_specs)
+        ]
+        created_questions.extend(await insert_docs(db, "clarification_questions", q_models))
 
     counts = {
         "confirmed": sum(1 for r in created_requirements if r["status"] in {"confirmed", "validated"}),
@@ -893,6 +1122,14 @@ async def run_project_analysis(
 
     assumptions = unique_nonempty(payload.assumptions)
     recommendations = unique_nonempty(payload.recommendations)
+    constraints = unique_nonempty(payload.constraints)
+    dependencies = unique_nonempty(payload.dependencies)
+    user_roles = unique_nonempty(payload.user_roles)
+    risks = unique_nonempty(payload.risks)
+    acceptance_criteria = unique_nonempty(payload.acceptance_criteria)
+    quality_metrics = _compute_quality_metrics(
+        created_requirements, created_ambiguities, created_conflicts
+    )
     new_project_status = "clarifying" if (counts["unclear"] + counts["missing"]) > 0 else "analysed"
     await db["projects"].update_one(
         {"id": project_id},
@@ -904,6 +1141,12 @@ async def run_project_analysis(
         "counts": counts,
         "assumptions": assumptions,
         "recommendations": recommendations,
+        "constraints": constraints,
+        "dependencies": dependencies,
+        "user_roles": user_roles,
+        "risks": risks,
+        "acceptance_criteria": acceptance_criteria,
+        "quality_metrics": quality_metrics,
         "fallback_reason": fallback_reason,
         "mode": mode,
         "preserved_confirmed_count": len(preserved_requirements),
@@ -925,9 +1168,21 @@ async def run_project_analysis(
         created_at=now,
     )
     await insert_doc(db, "analysis_runs", run_doc)
+    await record_activity(
+        db,
+        user_id=user_id,
+        project_id=project_id,
+        organization_id=project.get("organization_id"),
+        action="analysis_completed",
+        entity_type="analysis_run",
+        entity_id=run_doc.id,
+        summary=f"Completed analysis v{next_version} ({mode}) with {len(created_requirements)} requirements.",
+        metadata={"provider": provider_label, "mode": mode, "is_fallback": is_fallback},
+    )
 
     duration_ms = int((time.monotonic() - started) * 1000)
-    _PROVIDER_HEALTH["last_duration_ms"] = duration_ms
+    with _PROVIDER_HEALTH_LOCK:
+        _PROVIDER_HEALTH["last_duration_ms"] = duration_ms
     logger.info(
         "Analysis complete project_id=%s provider=%s is_fallback=%s mode=%s version=%s duration_ms=%s",
         project_id,
@@ -952,5 +1207,11 @@ async def run_project_analysis(
         "clarification_questions": created_questions,
         "assumptions": assumptions,
         "recommendations": recommendations,
+        "constraints": constraints,
+        "dependencies": dependencies,
+        "user_roles": user_roles,
+        "risks": risks,
+        "acceptance_criteria": acceptance_criteria,
+        "quality_metrics": quality_metrics,
         "counts": counts,
     }

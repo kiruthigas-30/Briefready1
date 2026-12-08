@@ -7,6 +7,10 @@ export const ROLE_OPTIONS = [
 
 export type UserRole = (typeof ROLE_OPTIONS)[number];
 
+export function isUserRole(value: string): value is UserRole {
+  return (ROLE_OPTIONS as readonly string[]).includes(value);
+}
+
 export function isFreelancerRole(role: string): boolean {
   return role === "Freelancer" || role === "Project Manager" || role === "Development Team";
 }
@@ -33,6 +37,7 @@ export const loginApiSchema = loginSchema.extend({
   remember: z.boolean().optional().default(false),
   expectedRole: z.enum(ROLE_OPTIONS).optional(),
 });
+
 
 export const registerSchema = z
   .object({

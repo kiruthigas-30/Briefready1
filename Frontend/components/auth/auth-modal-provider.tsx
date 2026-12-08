@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -22,7 +23,7 @@ type AuthModalContextValue = {
   isAuthLoading: boolean;
   isLoggingOut: boolean;
   setAuthenticatedUser: (user: SafeUser | null) => void;
-  refreshAuth: () => Promise<void>;
+  refreshAuth: (signal?: AbortSignal) => Promise<void>;
   logout: () => Promise<void>;
 };
 
@@ -33,24 +34,42 @@ export function AuthModalProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SafeUser | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
 
-  const refreshAuth = useCallback(async () => {
+  const refreshAuth = useCallback(async (signal?: AbortSignal) => {
     setIsAuthLoading(true);
     try {
-      const currentUser = await fetchCurrentUser();
-      setUser(currentUser);
+      const currentUser = await fetchCurrentUser(signal);
+      if (!signal?.aborted && mountedRef.current) {
+        setUser(currentUser);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
     } finally {
-      setIsAuthLoading(false);
+      if (!signal?.aborted && mountedRef.current) {
+        setIsAuthLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const controller = new AbortController();
+
     setUnauthorizedHandler(() => {
+      if (!mountedRef.current) return;
       setUser(null);
       setIsAuthLoading(false);
     });
-    void refreshAuth();
-    return () => setUnauthorizedHandler(null);
+    void refreshAuth(controller.signal);
+
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      setUnauthorizedHandler(null);
+    };
   }, [refreshAuth]);
 
   const openAuth = useCallback((next: AuthMode) => setMode(next), []);
@@ -65,14 +84,16 @@ export function AuthModalProvider({ children }: { children: ReactNode }) {
     setIsLoggingOut(true);
     try {
       await logoutUser();
-      setUser(null);
+    } catch {
+      // Clear local user state even if server logout request failed.
+    } finally {
+      if (mountedRef.current) {
+        setUser(null);
+        setIsLoggingOut(false);
+      }
       if (typeof window !== "undefined" && window.location.pathname.includes("/dashboard")) {
         window.location.href = "/";
       }
-    } catch {
-      setUser(null);
-    } finally {
-      setIsLoggingOut(false);
     }
   }, [isLoggingOut]);
 
@@ -106,5 +127,3 @@ export function useAuthModal(): AuthModalContextValue {
   }
   return context;
 }
-
-export const useAuth = useAuthModal;

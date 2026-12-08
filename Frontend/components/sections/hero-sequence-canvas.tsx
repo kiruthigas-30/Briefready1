@@ -364,6 +364,7 @@ export function HeroSequenceCanvas({
       activeImages.forEach((img) => {
         img.onload = null;
         img.onerror = null;
+        img.src = "";
       });
       activeImages.clear();
     };

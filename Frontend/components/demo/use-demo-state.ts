@@ -1,34 +1,73 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import { ApiRequestError } from "@/lib/api/client";
 import {
+  acceptOrgInvitation,
+  addProjectMember,
+  createOrganization,
+  inviteToOrganization,
+  listOrganizations,
+  listProjectMembers,
+  removeProjectMember,
+  type OrganizationRecord,
+  type ProjectMemberRecord,
+} from "@/lib/api/organizations";
+import {
   answerClarification,
+  approveProjectBrief,
+  archiveProject,
+  compareBriefVersions,
   createClarification,
   createProject,
   createRequirement,
   deleteProject,
   deleteRequirement,
-  exportProjectBriefPdf,
+  exportProjectBrief,
   generateProjectBrief,
   getAnalysisHistory,
   getLatestAnalysis,
+  getProjectActivity,
   getProjectBrief,
+  getWorkspaceDashboard,
+  listBriefVersions,
   listConversations,
   listProjects,
+  previewAnalysis,
+  regenerateBriefSection,
+  reopenClarification,
+  resolveAmbiguity,
+  resolveConflict,
+  restoreBriefVersion,
   triggerAnalysis,
+  unarchiveProject,
+  updateAmbiguityStatus,
+  updateConflictStatus,
+  updateProject,
   updateProjectBrief,
   updateRequirement,
   uploadConversationDocument,
   validateRequirement,
+  type ActivityLogRecord,
   type AmbiguityRecord,
   type AnalysisHistoryRecord,
+  type AnalysisMode,
+  type AnalysisResultRecord,
+  type BriefExportFormat,
+  type BriefSectionName,
+  type BriefVersionCompareRecord,
+  type BriefVersionRecord,
   type ClarificationRecord,
   type ConflictRecord,
   type ProjectBriefRecord,
+  type ProjectBriefUpdatePayload,
   type ProjectRecord,
+  type QualityMetrics,
+  type RequirementPriority,
   type RequirementRecord,
+  type RequirementStatus,
+  type WorkspaceDashboardRecord,
 } from "@/lib/api/workspace";
 import {
   CLARIFICATION_QUESTIONS,
@@ -52,6 +91,10 @@ export type DemoRequirement = Requirement & {
   answer?: string;
   priority?: "high" | "medium" | "low";
   confidenceScore?: number;
+  acceptanceCriteria?: string[];
+  manuallyEdited?: boolean;
+  duplicateWarning?: string | null;
+  changeHistoryCount?: number;
   backendId?: number;
 };
 
@@ -63,7 +106,24 @@ export type DemoQuestion = {
   sampleAnswer?: string;
   answer?: string | null;
   status?: "pending" | "answered" | "confirmed";
+  contradictionWarning?: string | null;
   backendId?: number;
+};
+
+export type AnalysisSignals = {
+  constraints: string[];
+  dependencies: string[];
+  user_roles: string[];
+  risks: string[];
+  acceptance_criteria: string[];
+};
+
+const EMPTY_SIGNALS: AnalysisSignals = {
+  constraints: [],
+  dependencies: [],
+  user_roles: [],
+  risks: [],
+  acceptance_criteria: [],
 };
 
 function mapBackendStatus(status: RequirementRecord["status"]): {
@@ -90,6 +150,18 @@ export function useDemoState() {
   const [filter, setFilter] = useState<DemoFilter>("all");
   const [revisions, setRevisions] = useState<Record<string, Revision>>({});
 
+  // Project filtering & sorting state
+  const [projectSearch, setProjectSearch] = useState<string>("");
+  const [projectStatusFilter, setProjectStatusFilter] = useState<string>("all");
+  const [includeArchived, setIncludeArchived] = useState<boolean>(false);
+  const [projectSortBy, setProjectSortBy] = useState<"updated_at" | "created_at" | "project_name">("updated_at");
+
+  // Requirement & clarification filter state
+  const [reqSearch, setReqSearch] = useState<string>("");
+  const [reqCategory, setReqCategory] = useState<string>("all");
+  const [reqPriority, setReqPriority] = useState<"all" | RequirementPriority>("all");
+  const [clarificationFilter, setClarificationFilter] = useState<"all" | "pending" | "answered" | "confirmed">("all");
+
   // Authenticated backend state
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<number | null>(null);
@@ -99,10 +171,22 @@ export function useDemoState() {
   const [backendConflicts, setBackendConflicts] = useState<ConflictRecord[]>([]);
   const [backendQuestions, setBackendQuestions] = useState<ClarificationRecord[]>([]);
   const [backendBrief, setBackendBrief] = useState<ProjectBriefRecord | null>(null);
+  const [briefVersions, setBriefVersions] = useState<BriefVersionRecord[]>([]);
+  const [briefDiff, setBriefDiff] = useState<BriefVersionCompareRecord | null>(null);
+
   const [analysisProvider, setAnalysisProvider] = useState<string>("none");
   const [analysisFallback, setAnalysisFallback] = useState<boolean>(false);
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [analysisHistory, setAnalysisHistory] = useState<AnalysisHistoryRecord[]>([]);
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>("safe_merge");
+  const [previewResult, setPreviewResult] = useState<AnalysisResultRecord | null>(null);
+  const [qualityMetrics, setQualityMetrics] = useState<QualityMetrics | null>(null);
+  const [analysisSignals, setAnalysisSignals] = useState<AnalysisSignals>(EMPTY_SIGNALS);
+
+  const [dashboard, setDashboard] = useState<WorkspaceDashboardRecord | null>(null);
+  const [projectActivity, setProjectActivity] = useState<ActivityLogRecord[]>([]);
+  const [organizations, setOrganizations] = useState<OrganizationRecord[]>([]);
+  const [projectMembers, setProjectMembers] = useState<ProjectMemberRecord[]>([]);
 
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState<boolean>(false);
   const [hasLoadedProjects, setHasLoadedProjects] = useState<boolean>(false);
@@ -112,57 +196,156 @@ export function useDemoState() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
 
+  const activeProjectIdRef = useRef<number | null>(null);
+  const workspaceEpochRef = useRef<number>(0);
+  const projectLoadControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      projectLoadControllerRef.current?.abort();
+    };
+  }, []);
+
+  const refreshOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!isAuthenticated) return;
+      try {
+        const [dash, orgs] = await Promise.all([
+          getWorkspaceDashboard(signal),
+          listOrganizations(signal),
+        ]);
+        if (signal?.aborted || !mountedRef.current) return;
+        setDashboard(dash);
+        setOrganizations(orgs);
+      } catch {
+        // Non-blocking overview load
+      }
+    },
+    [isAuthenticated],
+  );
+
   const loadProjectData = useCallback(async (projectId: number) => {
+    projectLoadControllerRef.current?.abort();
+    const controller = new AbortController();
+    projectLoadControllerRef.current = controller;
+    const epoch = ++workspaceEpochRef.current;
+
     setIsLoadingWorkspace(true);
     setWorkspaceError(null);
+    setBriefDiff(null);
+    setPreviewResult(null);
     try {
-      const [analysis, conversations, history] = await Promise.all([
-        getLatestAnalysis(projectId),
-        listConversations(projectId),
-        getAnalysisHistory(projectId),
+      const [analysis, conversations, history, brief, versions, activity, members] = await Promise.all([
+        getLatestAnalysis(projectId, controller.signal).catch((err) => {
+          if (err instanceof ApiRequestError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }),
+        listConversations(projectId, controller.signal),
+        getAnalysisHistory(projectId, controller.signal),
+        getProjectBrief(projectId, controller.signal).catch((err) => {
+          if (err instanceof ApiRequestError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }),
+        listBriefVersions(projectId, controller.signal).catch(() => [] as BriefVersionRecord[]),
+        getProjectActivity(projectId, 20, controller.signal).catch(() => [] as ActivityLogRecord[]),
+        listProjectMembers(projectId, controller.signal).catch(() => [] as ProjectMemberRecord[]),
       ]);
-      setBackendRequirements(analysis.requirements);
-      setBackendAmbiguities(analysis.ambiguities);
-      setBackendConflicts(analysis.conflicts);
-      setBackendQuestions(analysis.clarification_questions);
-      setAnalysisProvider(analysis.provider);
-      setAnalysisFallback(analysis.is_fallback);
-      setFallbackReason(analysis.fallback_reason ?? null);
-      setAnalysisHistory(history);
-      setRequestText(conversations[0]?.original_content ?? "");
-      if (analysis.requirements[0]) {
-        setSelectedId(String(analysis.requirements[0].id));
+
+      if (controller.signal.aborted || !mountedRef.current || epoch !== workspaceEpochRef.current) {
+        return;
       }
 
-      try {
-        const brief = await getProjectBrief(projectId);
-        setBackendBrief(brief);
-      } catch (err) {
-        if (err instanceof ApiRequestError && err.status === 404) {
-          setBackendBrief(null);
-        } else {
-          throw err;
+      if (analysis) {
+        setBackendRequirements(analysis.requirements);
+        setBackendAmbiguities(analysis.ambiguities);
+        setBackendConflicts(analysis.conflicts);
+        setBackendQuestions(analysis.clarification_questions);
+        setAnalysisProvider(analysis.provider);
+        setAnalysisFallback(analysis.is_fallback);
+        setFallbackReason(analysis.fallback_reason ?? null);
+        setQualityMetrics(analysis.quality_metrics ?? null);
+        setAnalysisSignals({
+          constraints: analysis.constraints ?? [],
+          dependencies: analysis.dependencies ?? [],
+          user_roles: analysis.user_roles ?? [],
+          risks: analysis.risks ?? [],
+          acceptance_criteria: analysis.acceptance_criteria ?? [],
+        });
+        if (analysis.requirements[0]) {
+          setSelectedId(String(analysis.requirements[0].id));
         }
+      } else {
+        setBackendRequirements([]);
+        setBackendAmbiguities([]);
+        setBackendConflicts([]);
+        setBackendQuestions([]);
+        setAnalysisProvider("none");
+        setAnalysisFallback(false);
+        setFallbackReason(null);
+        setQualityMetrics(null);
+        setAnalysisSignals(EMPTY_SIGNALS);
       }
+      setAnalysisHistory(history);
+      setRequestText(conversations[0]?.original_content ?? "");
+      setBackendBrief(brief);
+      setBriefVersions(versions);
+      setProjectActivity(activity);
+      setProjectMembers(members);
     } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        epoch !== workspaceEpochRef.current
+      ) {
+        return;
+      }
       setWorkspaceError(err instanceof Error ? err.message : "Failed to load project workspace.");
     } finally {
-      setIsLoadingWorkspace(false);
+      if (mountedRef.current && epoch === workspaceEpochRef.current) {
+        setIsLoadingWorkspace(false);
+      }
     }
   }, []);
 
   const refreshProjects = useCallback(
-    async (preferredId?: number) => {
+    async (preferredId?: number, signal?: AbortSignal) => {
       if (!isAuthenticated) return;
+      const epoch = ++workspaceEpochRef.current;
       setIsLoadingWorkspace(true);
       setWorkspaceError(null);
       try {
-        const list = await listProjects();
+        const list = await listProjects(
+          {
+            q: projectSearch.trim() || undefined,
+            status: projectStatusFilter !== "all" ? projectStatusFilter : undefined,
+            include_archived: includeArchived || projectStatusFilter === "archived",
+            sort_by: projectSortBy,
+            sort_dir: projectSortBy === "project_name" ? "asc" : "desc",
+          },
+          signal,
+        );
+        if (signal?.aborted || !mountedRef.current || epoch !== workspaceEpochRef.current) {
+          return;
+        }
         setProjects(list);
+        const currentId = activeProjectIdRef.current;
         const targetId =
-          preferredId ??
-          (list.some((p) => p.id === activeProjectId) ? activeProjectId : list[0]?.id ?? null);
+          preferredId ?? (list.some((p) => p.id === currentId) ? currentId : list[0]?.id ?? null);
         setActiveProjectId(targetId);
+        activeProjectIdRef.current = targetId;
+        void refreshOverview(signal);
         if (targetId !== null) {
           await loadProjectData(targetId);
         } else {
@@ -171,23 +354,50 @@ export function useDemoState() {
           setBackendConflicts([]);
           setBackendQuestions([]);
           setBackendBrief(null);
+          setBriefVersions([]);
+          setBriefDiff(null);
           setAnalysisHistory([]);
+          setProjectActivity([]);
+          setProjectMembers([]);
+          setQualityMetrics(null);
+          setAnalysisSignals(EMPTY_SIGNALS);
           setRequestText("");
         }
       } catch (err) {
+        if (
+          (err instanceof DOMException && err.name === "AbortError") ||
+          signal?.aborted ||
+          !mountedRef.current
+        ) {
+          return;
+        }
         setWorkspaceError(err instanceof Error ? err.message : "Unable to load projects.");
       } finally {
-        setIsLoadingWorkspace(false);
-        setHasLoadedProjects(true);
+        if (mountedRef.current && !signal?.aborted) {
+          setIsLoadingWorkspace(false);
+          setHasLoadedProjects(true);
+        }
       }
     },
-    [activeProjectId, isAuthenticated, loadProjectData],
+    [
+      includeArchived,
+      isAuthenticated,
+      loadProjectData,
+      projectSearch,
+      projectSortBy,
+      projectStatusFilter,
+      refreshOverview,
+    ],
   );
 
   useEffect(() => {
+    const controller = new AbortController();
     if (isAuthenticated) {
-      void refreshProjects();
+      void refreshProjects(undefined, controller.signal);
     } else {
+      workspaceEpochRef.current += 1;
+      projectLoadControllerRef.current?.abort();
+      activeProjectIdRef.current = null;
       setHasLoadedProjects(false);
       setProjects([]);
       setActiveProjectId(null);
@@ -196,98 +406,174 @@ export function useDemoState() {
       setBackendConflicts([]);
       setBackendQuestions([]);
       setBackendBrief(null);
+      setBriefVersions([]);
+      setBriefDiff(null);
       setAnalysisHistory([]);
+      setAnalysisProvider("none");
+      setAnalysisFallback(false);
+      setFallbackReason(null);
+      setQualityMetrics(null);
+      setAnalysisSignals(EMPTY_SIGNALS);
+      setPreviewResult(null);
+      setDashboard(null);
+      setProjectActivity([]);
+      setOrganizations([]);
+      setProjectMembers([]);
       setRequestText(SAMPLE_CLIENT_REQUEST);
       setSelectedId(REQUIREMENTS[0].id);
       setWorkspaceError(null);
       setWorkspaceNotice(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated]);
+    return () => {
+      controller.abort();
+    };
+  }, [isAuthenticated, refreshProjects]);
 
   const selectProject = useCallback(
     async (projectId: number) => {
       setActiveProjectId(projectId);
+      activeProjectIdRef.current = projectId;
       await loadProjectData(projectId);
     },
     [loadProjectData],
   );
 
-  const handleCreateProject = useCallback(
-    async (name: string, description: string) => {
+  const runSavingAction = useCallback(
+    async <T>(action: () => Promise<T>, fallbackError: string): Promise<T | null> => {
       setIsSaving(true);
       setWorkspaceError(null);
-      setWorkspaceNotice(null);
       try {
+        return await action();
+      } catch (err) {
+        if (mountedRef.current) {
+          setWorkspaceError(err instanceof Error ? err.message : fallbackError);
+        }
+        return null;
+      } finally {
+        if (mountedRef.current) {
+          setIsSaving(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleCreateProject = useCallback(
+    async (name: string, description: string, organizationId?: number | null) => {
+      setWorkspaceNotice(null);
+      return runSavingAction(async () => {
         const created = await createProject({
           project_name: name,
           project_description: description,
+          organization_id: organizationId ?? null,
         });
         setWorkspaceNotice(`Project "${created.project_name}" created.`);
         await refreshProjects(created.id);
         return created;
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to create project.");
-        return null;
-      } finally {
-        setIsSaving(false);
-      }
+      }, "Failed to create project.");
     },
-    [refreshProjects],
+    [refreshProjects, runSavingAction],
+  );
+
+  const handleEditProject = useCallback(
+    async (projectId: number, name: string, description: string): Promise<boolean> => {
+      const ok = await runSavingAction(async () => {
+        const updated = await updateProject(projectId, {
+          project_name: name,
+          project_description: description,
+        });
+        setWorkspaceNotice(`Updated project "${updated.project_name}".`);
+        await refreshProjects(updated.id);
+        return true;
+      }, "Failed to update project.");
+      return ok === true;
+    },
+    [refreshProjects, runSavingAction],
+  );
+
+  const handleArchiveProject = useCallback(
+    async (projectId: number) => {
+      await runSavingAction(async () => {
+        const updated = await archiveProject(projectId);
+        setWorkspaceNotice(`Archived "${updated.project_name}".`);
+        await refreshProjects();
+        return true;
+      }, "Failed to archive project.");
+    },
+    [refreshProjects, runSavingAction],
+  );
+
+  const handleUnarchiveProject = useCallback(
+    async (projectId: number) => {
+      await runSavingAction(async () => {
+        const updated = await unarchiveProject(projectId);
+        setWorkspaceNotice(`Restored "${updated.project_name}".`);
+        await refreshProjects(updated.id);
+        return true;
+      }, "Failed to restore archived project.");
+    },
+    [refreshProjects, runSavingAction],
   );
 
   const handleDeleteProject = useCallback(
     async (projectId: number) => {
-      setIsSaving(true);
-      setWorkspaceError(null);
       setWorkspaceNotice(null);
-      try {
+      await runSavingAction(async () => {
         await deleteProject(projectId);
         setWorkspaceNotice("Project deleted.");
         await refreshProjects();
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to delete project.");
-      } finally {
-        setIsSaving(false);
-      }
+        return true;
+      }, "Failed to delete project.");
     },
-    [refreshProjects],
+    [refreshProjects, runSavingAction],
   );
 
   const handleUploadDocument = useCallback(
     async (file: File) => {
       if (activeProjectId === null) return null;
-      setIsSaving(true);
-      setWorkspaceError(null);
       setWorkspaceNotice(null);
-      try {
+      return runSavingAction(async () => {
         const result = await uploadConversationDocument(activeProjectId, file, false);
         setRequestText(result.extracted_text);
         setWorkspaceNotice(
           `Extracted text from "${result.filename}". Review it below and click "Analyse with AI".`,
         );
         return result.extracted_text;
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to extract document text.");
-        return null;
-      } finally {
-        setIsSaving(false);
-      }
+      }, "Failed to extract document text.");
     },
-    [activeProjectId],
+    [activeProjectId, runSavingAction],
   );
 
   const handleRunAnalysis = useCallback(
-    async (content: string) => {
-      if (activeProjectId === null) return;
+    async (content: string, modeOverride?: AnalysisMode) => {
+      if (activeProjectId === null || isAnalyzing) return;
+      const modeToRun = modeOverride ?? analysisMode;
       setIsAnalyzing(true);
       setWorkspaceError(null);
       setWorkspaceNotice(null);
       try {
+        if (modeToRun === "preview") {
+          const preview = await previewAnalysis(activeProjectId, {
+            content,
+            input_type: "text",
+          });
+          if (!mountedRef.current) return;
+          setPreviewResult(preview);
+          setRequestText(content);
+          setWorkspaceNotice(
+            `Preview generated (${preview.requirements.length} requirements detected). Saved requirements were not modified.`,
+          );
+          return;
+        }
+
         const result = await triggerAnalysis(activeProjectId, {
           content,
           input_type: "text",
+          mode: modeToRun,
+          confirm_replace: modeToRun === "replace",
         });
+        if (!mountedRef.current) return;
+        setPreviewResult(null);
         setBackendRequirements(result.requirements);
         setBackendAmbiguities(result.ambiguities);
         setBackendConflicts(result.conflicts);
@@ -295,37 +581,59 @@ export function useDemoState() {
         setAnalysisProvider(result.provider);
         setAnalysisFallback(result.is_fallback);
         setFallbackReason(result.fallback_reason ?? null);
+        setQualityMetrics(result.quality_metrics ?? null);
+        setAnalysisSignals({
+          constraints: result.constraints ?? [],
+          dependencies: result.dependencies ?? [],
+          user_roles: result.user_roles ?? [],
+          risks: result.risks ?? [],
+          acceptance_criteria: result.acceptance_criteria ?? [],
+        });
         setRequestText(content);
         if (result.requirements[0]) {
           setSelectedId(String(result.requirements[0].id));
         }
-        const history = await getAnalysisHistory(activeProjectId);
-        setAnalysisHistory(history);
+        try {
+          const [history, activity] = await Promise.all([
+            getAnalysisHistory(activeProjectId),
+            getProjectActivity(activeProjectId, 20),
+          ]);
+          if (mountedRef.current) {
+            setAnalysisHistory(history);
+            setProjectActivity(activity);
+          }
+          void refreshOverview();
+        } catch {
+          // Non-critical history refresh failure should not mask successful analysis.
+        }
         setWorkspaceNotice(
           result.is_fallback
             ? `Deterministic fallback used (${result.fallback_reason ?? "LLM provider unavailable"}).`
             : `AI analysis complete via ${result.provider}.`,
         );
       } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Analysis failed.");
+        if (mountedRef.current) {
+          setWorkspaceError(err instanceof Error ? err.message : "Analysis failed.");
+        }
       } finally {
-        setIsAnalyzing(false);
+        if (mountedRef.current) {
+          setIsAnalyzing(false);
+        }
       }
     },
-    [activeProjectId],
+    [activeProjectId, analysisMode, isAnalyzing, refreshOverview],
   );
 
   const handleAddRequirement = useCallback(
     async (payload: {
       requirement_title: string;
       requirement_description: string;
-      priority: "high" | "medium" | "low";
+      priority: RequirementPriority;
       category: string;
-    }) => {
-      if (activeProjectId === null) return;
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
+      acceptance_criteria?: string[];
+    }): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
         const created = await createRequirement(activeProjectId, {
           ...payload,
           requirement_type: payload.category.toLowerCase().includes("non")
@@ -335,14 +643,17 @@ export function useDemoState() {
         });
         setBackendRequirements((prev) => [...prev, created]);
         setSelectedId(String(created.id));
-        setWorkspaceNotice(`Requirement "${created.requirement_title}" added.`);
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to add requirement.");
-      } finally {
-        setIsSaving(false);
-      }
+        setWorkspaceNotice(
+          created.duplicate_warning
+            ? `Added "${created.requirement_title}" (${created.duplicate_warning})`
+            : `Requirement "${created.requirement_title}" added.`,
+        );
+        void refreshOverview();
+        return true;
+      }, "Failed to add requirement.");
+      return result === true;
     },
-    [activeProjectId],
+    [activeProjectId, refreshOverview, runSavingAction],
   );
 
   const handleUpdateRequirementDetails = useCallback(
@@ -351,53 +662,82 @@ export function useDemoState() {
       payload: {
         requirement_title?: string;
         requirement_description?: string;
-        priority?: "high" | "medium" | "low";
-        status?: string;
+        priority?: RequirementPriority;
+        status?: RequirementStatus;
         category?: string;
+        acceptance_criteria?: string[];
       },
-    ) => {
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
+    ): Promise<boolean> => {
+      const result = await runSavingAction(async () => {
         const updated = await updateRequirement(requirementId, payload);
         setBackendRequirements((prev) => prev.map((r) => (r.id === requirementId ? updated : r)));
         setWorkspaceNotice(`Updated "${updated.requirement_title}".`);
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to update requirement.");
-      } finally {
-        setIsSaving(false);
-      }
+        if (activeProjectId !== null) {
+          void getProjectActivity(activeProjectId, 20).then(setProjectActivity).catch(() => {});
+        }
+        return true;
+      }, "Failed to update requirement.");
+      return result === true;
     },
-    [],
+    [activeProjectId, runSavingAction],
   );
 
   const handleUpdateRequirementPriority = useCallback(
-    async (requirementId: number, priority: "high" | "medium" | "low") => {
+    async (requirementId: number, priority: RequirementPriority) => {
       await handleUpdateRequirementDetails(requirementId, { priority });
     },
     [handleUpdateRequirementDetails],
   );
 
-  const handleDeleteRequirement = useCallback(async (requirementId: number) => {
-    setIsSaving(true);
-    setWorkspaceError(null);
-    try {
-      await deleteRequirement(requirementId);
-      setBackendRequirements((prev) => prev.filter((r) => r.id !== requirementId));
-      setWorkspaceNotice("Requirement deleted.");
-    } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Failed to delete requirement.");
-    } finally {
-      setIsSaving(false);
-    }
-  }, []);
+  const handleDeleteRequirement = useCallback(
+    async (requirementId: number) => {
+      await runSavingAction(async () => {
+        await deleteRequirement(requirementId);
+        setBackendRequirements((prev) => prev.filter((r) => r.id !== requirementId));
+        setWorkspaceNotice("Requirement deleted.");
+        void refreshOverview();
+        return true;
+      }, "Failed to delete requirement.");
+    },
+    [refreshOverview, runSavingAction],
+  );
+
+  const handleResolveAmbiguity = useCallback(
+    async (ambiguityId: number, action: "resolved" | "dismissed", note?: string) => {
+      await runSavingAction(async () => {
+        const updated =
+          action === "resolved"
+            ? await resolveAmbiguity(ambiguityId, note)
+            : await updateAmbiguityStatus(ambiguityId, "dismissed");
+        setBackendAmbiguities((prev) => prev.map((a) => (a.id === ambiguityId ? updated : a)));
+        setWorkspaceNotice(`Ambiguity marked ${action}.`);
+        void refreshOverview();
+        return true;
+      }, "Failed to update ambiguity.");
+    },
+    [refreshOverview, runSavingAction],
+  );
+
+  const handleResolveConflict = useCallback(
+    async (conflictId: number, action: "resolved" | "dismissed", note?: string) => {
+      await runSavingAction(async () => {
+        const updated =
+          action === "resolved"
+            ? await resolveConflict(conflictId, note)
+            : await updateConflictStatus(conflictId, "dismissed");
+        setBackendConflicts((prev) => prev.map((c) => (c.id === conflictId ? updated : c)));
+        setWorkspaceNotice(`Conflict marked ${action}.`);
+        void refreshOverview();
+        return true;
+      }, "Failed to update conflict.");
+    },
+    [refreshOverview, runSavingAction],
+  );
 
   const handleAddClarification = useCallback(
-    async (question: string, reason: string, requirementId?: number) => {
-      if (activeProjectId === null) return;
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
+    async (question: string, reason: string, requirementId?: number): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
         const created = await createClarification(activeProjectId, {
           question,
           reason,
@@ -405,74 +745,220 @@ export function useDemoState() {
         });
         setBackendQuestions((prev) => [...prev, created]);
         setWorkspaceNotice("Clarification question added.");
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to add question.");
-      } finally {
-        setIsSaving(false);
-      }
+        return true;
+      }, "Failed to add question.");
+      return result === true;
     },
-    [activeProjectId],
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleReopenClarification = useCallback(
+    async (questionId: number): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        await reopenClarification(questionId);
+        await loadProjectData(activeProjectId);
+        setWorkspaceNotice("Clarification reopened for follow-up.");
+        return true;
+      }, "Failed to reopen clarification.");
+      return result === true;
+    },
+    [activeProjectId, loadProjectData, runSavingAction],
   );
 
   const handleGenerateBrief = useCallback(async () => {
     if (activeProjectId === null) return;
-    setIsSaving(true);
-    setWorkspaceError(null);
     setWorkspaceNotice(null);
-    try {
-      const brief = await generateProjectBrief(activeProjectId);
+    await runSavingAction(async () => {
+      const brief = await generateProjectBrief(activeProjectId, true);
       setBackendBrief(brief);
-      setWorkspaceNotice("Project brief generated from current requirements.");
-    } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Failed to generate project brief.");
-    } finally {
-      setIsSaving(false);
-    }
-  }, [activeProjectId]);
+      const versions = await listBriefVersions(activeProjectId).catch(() => [] as BriefVersionRecord[]);
+      setBriefVersions(versions);
+      setWorkspaceNotice(`Project brief v${brief.version ?? 1} generated from current requirements.`);
+      void refreshOverview();
+      return true;
+    }, "Failed to generate project brief.");
+  }, [activeProjectId, refreshOverview, runSavingAction]);
 
   const handleUpdateBrief = useCallback(
-    async (payload: Partial<ProjectBriefRecord>) => {
-      if (activeProjectId === null) return;
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
-        const updated = await updateProjectBrief(activeProjectId, payload);
+    async (payload: ProjectBriefUpdatePayload): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        const updated = await updateProjectBrief(activeProjectId, {
+          ...payload,
+          expected_version: payload.expected_version ?? backendBrief?.version,
+        });
         setBackendBrief(updated);
-        setWorkspaceNotice("Project brief updated.");
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to update project brief.");
-      } finally {
-        setIsSaving(false);
-      }
+        const versions = await listBriefVersions(activeProjectId).catch(() => [] as BriefVersionRecord[]);
+        setBriefVersions(versions);
+        setWorkspaceNotice(`Project brief updated to v${updated.version ?? 1}.`);
+        return true;
+      }, "Failed to update project brief.");
+      return result === true;
     },
-    [activeProjectId],
+    [activeProjectId, backendBrief?.version, runSavingAction],
   );
 
-  const handleExportBriefPdf = useCallback(async () => {
-    if (activeProjectId === null) return;
-    setIsExporting(true);
-    setWorkspaceError(null);
-    try {
-      const blob = await exportProjectBriefPdf(activeProjectId);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      const activeProject = projects.find((p) => p.id === activeProjectId);
-      const safeSlug = (activeProject?.project_name || "briefready")
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_");
-      anchor.href = url;
-      anchor.download = `${safeSlug}_brief.pdf`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-      setWorkspaceNotice("Project brief PDF exported.");
-    } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Failed to export PDF.");
-    } finally {
-      setIsExporting(false);
-    }
-  }, [activeProjectId, projects]);
+  const handleRegenerateBriefSection = useCallback(
+    async (section: BriefSectionName): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        const updated = await regenerateBriefSection(activeProjectId, section);
+        setBackendBrief(updated);
+        const versions = await listBriefVersions(activeProjectId).catch(() => [] as BriefVersionRecord[]);
+        setBriefVersions(versions);
+        setWorkspaceNotice(`Regenerated section "${section}" (v${updated.version ?? 1}).`);
+        return true;
+      }, "Failed to regenerate brief section.");
+      return result === true;
+    },
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleApproveBrief = useCallback(async (): Promise<boolean> => {
+    if (activeProjectId === null) return false;
+    const result = await runSavingAction(async () => {
+      const approved = await approveProjectBrief(activeProjectId);
+      setBackendBrief(approved);
+      const versions = await listBriefVersions(activeProjectId).catch(() => [] as BriefVersionRecord[]);
+      setBriefVersions(versions);
+      setWorkspaceNotice(`Brief v${approved.version ?? 1} approved.`);
+      void refreshOverview();
+      return true;
+    }, "Failed to approve brief.");
+    return result === true;
+  }, [activeProjectId, refreshOverview, runSavingAction]);
+
+  const handleCompareBriefVersions = useCallback(
+    async (fromVersion: number, toVersion: number) => {
+      if (activeProjectId === null) return null;
+      return runSavingAction(async () => {
+        const diff = await compareBriefVersions(activeProjectId, fromVersion, toVersion);
+        setBriefDiff(diff);
+        return diff;
+      }, "Failed to compare brief versions.");
+    },
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleRestoreBriefVersion = useCallback(
+    async (versionNumber: number): Promise<boolean> => {
+      if (activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        const restored = await restoreBriefVersion(activeProjectId, versionNumber);
+        setBackendBrief(restored);
+        setBriefDiff(null);
+        const versions = await listBriefVersions(activeProjectId).catch(() => [] as BriefVersionRecord[]);
+        setBriefVersions(versions);
+        setWorkspaceNotice(`Restored brief from v${versionNumber} as v${restored.version ?? 1}.`);
+        return true;
+      }, "Failed to restore brief version.");
+      return result === true;
+    },
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleExportBrief = useCallback(
+    async (format: BriefExportFormat = "pdf") => {
+      if (activeProjectId === null || isExporting) return;
+      setIsExporting(true);
+      setWorkspaceError(null);
+      try {
+        const blob = await exportProjectBrief(activeProjectId, format);
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        const activeProject = projects.find((p) => p.id === activeProjectId);
+        const safeSlug = (activeProject?.project_name || "briefready")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_");
+        const ext = format === "markdown" ? "md" : format;
+        anchor.href = url;
+        anchor.download = `${safeSlug}_brief.${ext}`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (mountedRef.current) {
+          setWorkspaceNotice(`Project brief ${format.toUpperCase()} exported.`);
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setWorkspaceError(err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()}.`);
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsExporting(false);
+        }
+      }
+    },
+    [activeProjectId, isExporting, projects],
+  );
+
+  const handleExportBriefPdf = useCallback(() => handleExportBrief("pdf"), [handleExportBrief]);
+
+  const handleCreateOrganization = useCallback(
+    async (name: string) => {
+      return runSavingAction(async () => {
+        const org = await createOrganization(name);
+        setOrganizations((prev) => [org, ...prev]);
+        setWorkspaceNotice(`Organization "${org.name}" created.`);
+        return org;
+      }, "Failed to create organization.");
+    },
+    [runSavingAction],
+  );
+
+  const handleInviteOrgMember = useCallback(
+    async (orgId: number, email: string, role: string) => {
+      return runSavingAction(async () => {
+        const invite = await inviteToOrganization(orgId, { email, role });
+        setWorkspaceNotice(`Invitation created for ${invite.email} (${invite.role}).`);
+        return invite;
+      }, "Failed to create invitation.");
+    },
+    [runSavingAction],
+  );
+
+  const handleAcceptInviteToken = useCallback(
+    async (token: string) => {
+      return runSavingAction(async () => {
+        const member = await acceptOrgInvitation(token);
+        setWorkspaceNotice(`Joined organization as ${member.role}.`);
+        await refreshProjects();
+        return member;
+      }, "Failed to accept invitation.");
+    },
+    [refreshProjects, runSavingAction],
+  );
+
+  const handleAddCollaborator = useCallback(
+    async (email: string, role: string) => {
+      if (activeProjectId === null) return null;
+      return runSavingAction(async () => {
+        const member = await addProjectMember(activeProjectId, { email, role });
+        setProjectMembers((prev) => {
+          const rest = prev.filter((m) => m.user_id !== member.user_id);
+          return [...rest, member];
+        });
+        setWorkspaceNotice(`Shared project with ${member.email} as ${member.role}.`);
+        return member;
+      }, "Failed to share project.");
+    },
+    [activeProjectId, runSavingAction],
+  );
+
+  const handleRemoveCollaborator = useCallback(
+    async (memberUserId: number) => {
+      if (activeProjectId === null) return;
+      await runSavingAction(async () => {
+        await removeProjectMember(activeProjectId, memberUserId);
+        setProjectMembers((prev) => prev.filter((m) => m.user_id !== memberUserId));
+        setWorkspaceNotice("Collaborator removed from project.");
+        return true;
+      }, "Failed to remove collaborator.");
+    },
+    [activeProjectId, runSavingAction],
+  );
 
   const items: DemoRequirement[] = useMemo(() => {
     if (!isAuthenticated) {
@@ -506,9 +992,18 @@ export function useDemoState() {
         answer: linkedQ?.answer ?? undefined,
         priority: req.priority,
         confidenceScore: req.confidence_score,
+        acceptanceCriteria: req.acceptance_criteria ?? [],
+        manuallyEdited: req.manually_edited ?? false,
+        duplicateWarning: req.duplicate_warning ?? null,
+        changeHistoryCount: req.change_history?.length ?? 0,
       };
     });
   }, [backendQuestions, backendRequirements, isAuthenticated, revisions]);
+
+  const categories = useMemo(
+    () => Array.from(new Set(items.map((item) => item.category).filter(Boolean))),
+    [items],
+  );
 
   const questions: DemoQuestion[] = useMemo(() => {
     if (!isAuthenticated) {
@@ -530,8 +1025,14 @@ export function useDemoState() {
       requirementId: q.requirement_id ? String(q.requirement_id) : "",
       answer: q.answer,
       status: q.status,
+      contradictionWarning: q.contradiction_warning ?? null,
     }));
   }, [backendQuestions, isAuthenticated, revisions]);
+
+  const visibleQuestions = useMemo(() => {
+    if (!isAuthenticated || clarificationFilter === "all") return questions;
+    return questions.filter((q) => q.status === clarificationFilter);
+  }, [clarificationFilter, isAuthenticated, questions]);
 
   const counts = useMemo(
     () => ({
@@ -542,73 +1043,85 @@ export function useDemoState() {
     [items],
   );
 
-  const visibleItems = useMemo(
-    () => (filter === "all" ? items : items.filter((item) => item.status === filter)),
-    [items, filter],
-  );
+  const visibleItems = useMemo(() => {
+    const query = reqSearch.trim().toLowerCase();
+    return items.filter((item) => {
+      if (filter !== "all" && item.status !== filter) return false;
+      if (reqCategory !== "all" && item.category.toLowerCase() !== reqCategory.toLowerCase()) return false;
+      if (reqPriority !== "all" && (item.priority ?? "medium") !== reqPriority) return false;
+      if (
+        query &&
+        !item.title.toLowerCase().includes(query) &&
+        !item.explanation.toLowerCase().includes(query) &&
+        !item.category.toLowerCase().includes(query)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [filter, items, reqCategory, reqPriority, reqSearch]);
 
   const selected = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
 
   const submitAnswer = useCallback(
-    async (questionId: string, answer: string) => {
-      if (!answer.trim()) return;
+    async (questionId: string, answer: string, confirmRequirement = false): Promise<boolean> => {
+      if (!answer.trim() || isSaving) return false;
       if (!isAuthenticated) {
         const question = CLARIFICATION_QUESTIONS.find((q) => q.id === questionId);
-        if (!question) return;
+        if (!question) return false;
         setRevisions((prev) => ({
           ...prev,
           [question.requirementId]: { answer: answer.trim(), status: "pending" },
         }));
         setSelectedId(question.requirementId);
-        return;
+        return true;
       }
 
       const numericId = Number(questionId);
-      if (Number.isNaN(numericId) || activeProjectId === null) return;
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
-        await answerClarification(numericId, {
+      if (Number.isNaN(numericId) || activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
+        const updated = await answerClarification(numericId, {
           answer: answer.trim(),
-          confirm_requirement: false,
+          confirm_requirement: confirmRequirement,
         });
         await loadProjectData(activeProjectId);
-        setWorkspaceNotice("Clarification answer saved.");
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to save answer.");
-      } finally {
-        setIsSaving(false);
-      }
+        setWorkspaceNotice(
+          updated.contradiction_warning
+            ? `Answer saved with warning: ${updated.contradiction_warning}`
+            : "Clarification answer saved.",
+        );
+        void refreshOverview();
+        return true;
+      }, "Failed to save answer.");
+      return result === true;
     },
-    [activeProjectId, isAuthenticated, loadProjectData],
+    [activeProjectId, isAuthenticated, isSaving, loadProjectData, refreshOverview, runSavingAction],
   );
 
   const confirmRevision = useCallback(
-    async (requirementId: string) => {
+    async (requirementId: string): Promise<boolean> => {
+      if (isSaving) return false;
       if (!isAuthenticated) {
         setRevisions((prev) =>
           prev[requirementId]
             ? { ...prev, [requirementId]: { ...prev[requirementId], status: "confirmed" } }
             : prev,
         );
-        return;
+        return true;
       }
 
       const numericId = Number(requirementId);
-      if (Number.isNaN(numericId) || activeProjectId === null) return;
-      setIsSaving(true);
-      setWorkspaceError(null);
-      try {
+      if (Number.isNaN(numericId) || activeProjectId === null) return false;
+      const result = await runSavingAction(async () => {
         await validateRequirement(numericId);
         await loadProjectData(activeProjectId);
         setWorkspaceNotice("Requirement confirmed.");
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Failed to confirm requirement.");
-      } finally {
-        setIsSaving(false);
-      }
+        void refreshOverview();
+        return true;
+      }, "Failed to confirm requirement.");
+      return result === true;
     },
-    [activeProjectId, isAuthenticated, loadProjectData],
+    [activeProjectId, isAuthenticated, isSaving, loadProjectData, refreshOverview, runSavingAction],
   );
 
   const answersMap = useMemo(() => {
@@ -635,24 +1148,65 @@ export function useDemoState() {
     projects,
     activeProject,
     activeProjectId,
+    projectSearch,
+    setProjectSearch,
+    projectStatusFilter,
+    setProjectStatusFilter,
+    includeArchived,
+    setIncludeArchived,
+    projectSortBy,
+    setProjectSortBy,
     selectProject,
     createProject: handleCreateProject,
+    editProject: handleEditProject,
+    archiveProject: handleArchiveProject,
+    unarchiveProject: handleUnarchiveProject,
     deleteProject: handleDeleteProject,
     requestText,
     setRequestText,
     uploadDocument: handleUploadDocument,
     runAnalysis: handleRunAnalysis,
+    analysisMode,
+    setAnalysisMode,
+    previewResult,
+    clearPreviewResult: () => setPreviewResult(null),
+    qualityMetrics,
+    analysisSignals,
     items,
     visibleItems,
+    categories,
+    reqSearch,
+    setReqSearch,
+    reqCategory,
+    setReqCategory,
+    reqPriority,
+    setReqPriority,
     questions,
+    visibleQuestions,
+    clarificationFilter,
+    setClarificationFilter,
+    reopenClarification: handleReopenClarification,
     ambiguities: backendAmbiguities,
     conflicts: backendConflicts,
+    resolveAmbiguity: handleResolveAmbiguity,
+    resolveConflict: handleResolveConflict,
     brief: backendBrief,
+    briefVersions,
+    briefDiff,
     sampleBrief: PROJECT_BRIEF,
     analysisProvider,
     analysisFallback,
     fallbackReason,
     analysisHistory,
+    dashboard,
+    projectActivity,
+    organizations,
+    projectMembers,
+    createOrganization: handleCreateOrganization,
+    inviteOrgMember: handleInviteOrgMember,
+    acceptInviteToken: handleAcceptInviteToken,
+    addCollaborator: handleAddCollaborator,
+    removeCollaborator: handleRemoveCollaborator,
     counts,
     filter,
     setFilter,
@@ -667,6 +1221,11 @@ export function useDemoState() {
     addClarification: handleAddClarification,
     generateBrief: handleGenerateBrief,
     updateBrief: handleUpdateBrief,
+    regenerateBriefSection: handleRegenerateBriefSection,
+    approveBrief: handleApproveBrief,
+    compareBriefVersions: handleCompareBriefVersions,
+    restoreBriefVersion: handleRestoreBriefVersion,
+    exportBrief: handleExportBrief,
     exportBriefPdf: handleExportBriefPdf,
     answers: answersMap,
     isLoadingWorkspace,

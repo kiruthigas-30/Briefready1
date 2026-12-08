@@ -1,3 +1,4 @@
+.git/
 venv/
 .venv/
 __pycache__/
@@ -5,6 +6,8 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+alembic/
+alembic.ini
 .env
 .env.*
 !.env.example

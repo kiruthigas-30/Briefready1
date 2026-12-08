@@ -30,11 +30,29 @@ router = APIRouter(tags=["Requirements"])
 async def list_requirements(
     project_id: int,
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    q: Optional[str] = Query(default=None, max_length=120),
+    category: Optional[str] = Query(default=None, max_length=80),
+    priority: Optional[str] = Query(default=None),
+    sort_by: str = Query(default="id", pattern="^(id|priority|updated_at|confidence_score)$"),
+    sort_dir: str = Query(default="asc", pattern="^(asc|desc)$"),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(require_permission(Permission.REQUIREMENT_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
-    return await list_project_requirements(db, project["id"], status_filter)
+    project = await get_owned_project(project_id, current_user, db, Permission.REQUIREMENT_READ)
+    return await list_project_requirements(
+        db,
+        project["id"],
+        status_filter,
+        q=q,
+        category=category,
+        priority=priority,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post(
@@ -48,8 +66,13 @@ async def add_requirement(
     current_user: dict[str, Any] = Depends(require_permission(Permission.REQUIREMENT_WRITE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
-    return await create_requirement(db, project["id"], payload)
+    project = await get_owned_project(project_id, current_user, db, Permission.REQUIREMENT_WRITE)
+    return await create_requirement(
+        db,
+        project["id"],
+        payload,
+        created_by_user_id=current_user["id"],
+    )
 
 
 @router.put("/requirements/{requirement_id}", response_model=RequirementResponse)
@@ -59,8 +82,8 @@ async def edit_requirement(
     current_user: dict[str, Any] = Depends(require_permission(Permission.REQUIREMENT_WRITE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    req = await get_owned_requirement(db, requirement_id, current_user)
-    return await update_requirement(db, req, payload)
+    req = await get_owned_requirement(db, requirement_id, current_user, Permission.REQUIREMENT_WRITE)
+    return await update_requirement(db, req, payload, edited_by_user_id=current_user["id"])
 
 
 @router.delete("/requirements/{requirement_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -69,8 +92,8 @@ async def remove_requirement(
     current_user: dict[str, Any] = Depends(require_permission(Permission.REQUIREMENT_DELETE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    req = await get_owned_requirement(db, requirement_id, current_user)
-    await delete_requirement(db, req)
+    req = await get_owned_requirement(db, requirement_id, current_user, Permission.REQUIREMENT_DELETE)
+    await delete_requirement(db, req, deleted_by_user_id=current_user["id"])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -80,5 +103,5 @@ async def mark_requirement_validated(
     current_user: dict[str, Any] = Depends(require_permission(Permission.REQUIREMENT_VALIDATE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    req = await get_owned_requirement(db, requirement_id, current_user)
-    return await validate_requirement(db, req)
+    req = await get_owned_requirement(db, requirement_id, current_user, Permission.REQUIREMENT_VALIDATE)
+    return await validate_requirement(db, req, validated_by_user_id=current_user["id"])

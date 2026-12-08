@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Any, Optional
@@ -20,7 +21,11 @@ COLLECTION_NAMES: tuple[str, ...] = (
     "refresh_tokens",
     "password_reset_tokens",
     "email_verification_tokens",
+    "organizations",
+    "organization_members",
+    "organization_invitations",
     "projects",
+    "project_members",
     "conversations",
     "requirements",
     "ambiguities",
@@ -31,6 +36,7 @@ COLLECTION_NAMES: tuple[str, ...] = (
     "analysis_runs",
     "uploaded_files",
     "background_jobs",
+    "activity_logs",
 )
 
 
@@ -89,12 +95,59 @@ class EmailVerificationTokenDocument(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
 
 
+class OrganizationDocument(BaseModel):
+    id: int
+    name: str
+    slug: str
+    owner_user_id: int
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class OrganizationMemberDocument(BaseModel):
+    id: int
+    organization_id: int
+    user_id: int
+    role: str = "Development Team"
+    status: str = "active"
+    invited_by_user_id: Optional[int] = None
+    joined_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class OrganizationInvitationDocument(BaseModel):
+    id: int
+    organization_id: int
+    email: str
+    role: str = "Development Team"
+    token_hash: str
+    status: str = "pending"
+    invited_by_user_id: int
+    expires_at: datetime
+    accepted_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 class ProjectDocument(BaseModel):
     id: int
     user_id: int
+    organization_id: Optional[int] = None
     project_name: str
     project_description: str = ""
     project_status: str = "draft"
+    archived_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class ProjectMemberDocument(BaseModel):
+    id: int
+    project_id: int
+    user_id: int
+    role: str = "Development Team"
+    status: str = "active"
+    added_by_user_id: Optional[int] = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -120,6 +173,10 @@ class RequirementDocument(BaseModel):
     confidence_score: float = 0.75
     status: str = "confirmed"
     source_reference: Optional[str] = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    manually_edited: bool = False
+    edited_by_user_id: Optional[int] = None
+    change_history: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -133,6 +190,9 @@ class AmbiguityDocument(BaseModel):
     suggested_clarification: str = ""
     severity: str = "medium"
     resolution_status: str = "open"
+    resolution_note: Optional[str] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[int] = None
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -144,6 +204,9 @@ class ConflictDocument(BaseModel):
     explanation: str
     severity: str = "high"
     resolution_status: str = "open"
+    resolution_note: Optional[str] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[int] = None
     created_at: datetime = Field(default_factory=utc_now)
 
 
@@ -155,6 +218,10 @@ class ClarificationQuestionDocument(BaseModel):
     reason: str = ""
     answer: Optional[str] = None
     status: str = "pending"
+    answered_by_user_id: Optional[int] = None
+    answered_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
+    history: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -176,6 +243,14 @@ class ProjectBriefDocument(BaseModel):
     dependencies: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
     risks_and_recommendations: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    implementation_considerations: list[str] = Field(default_factory=list)
+    edited_sections: list[str] = Field(default_factory=list)
+    section_sources: dict[str, str] = Field(default_factory=dict)
+    approval_status: str = "draft"
+    approved_at: Optional[datetime] = None
+    approved_by_user_id: Optional[int] = None
+    version: int = 1
     generated_by: str = "deterministic"
     generated_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -201,6 +276,7 @@ class AnalysisRunDocument(BaseModel):
     mode: str = "safe_merge"
     version_number: int = 1
     summary: str = ""
+    quality_metrics: dict[str, Any] = Field(default_factory=dict)
     result_snapshot: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -230,6 +306,19 @@ class BackgroundJobDocument(BaseModel):
     created_at: datetime = Field(default_factory=utc_now)
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+
+
+class ActivityLogDocument(BaseModel):
+    id: int
+    user_id: int
+    project_id: Optional[int] = None
+    organization_id: Optional[int] = None
+    action: str
+    entity_type: str
+    entity_id: Optional[int | str] = None
+    summary: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +403,70 @@ COLLECTION_VALIDATORS: dict[str, dict[str, Any]] = {
             },
         }
     },
+    "organizations": {
+        "$jsonSchema": {
+            "bsonType": "object",
+            "required": ["id", "name", "slug", "owner_user_id"],
+            "properties": {
+                "id": {"bsonType": ["int", "long"]},
+                "name": {"bsonType": "string"},
+                "slug": {"bsonType": "string"},
+                "owner_user_id": {"bsonType": ["int", "long"]},
+            },
+        }
+    },
+    "organization_members": {
+        "$jsonSchema": {
+            "bsonType": "object",
+            "required": ["id", "organization_id", "user_id", "role", "status"],
+            "properties": {
+                "id": {"bsonType": ["int", "long"]},
+                "organization_id": {"bsonType": ["int", "long"]},
+                "user_id": {"bsonType": ["int", "long"]},
+                "role": {"bsonType": "string"},
+                "status": {"bsonType": "string"},
+            },
+        }
+    },
+    "organization_invitations": {
+        "$jsonSchema": {
+            "bsonType": "object",
+            "required": ["id", "organization_id", "email", "role", "token_hash", "status"],
+            "properties": {
+                "id": {"bsonType": ["int", "long"]},
+                "organization_id": {"bsonType": ["int", "long"]},
+                "email": {"bsonType": "string"},
+                "token_hash": {"bsonType": "string"},
+                "status": {"bsonType": "string"},
+            },
+        }
+    },
+    "project_members": {
+        "$jsonSchema": {
+            "bsonType": "object",
+            "required": ["id", "project_id", "user_id", "role", "status"],
+            "properties": {
+                "id": {"bsonType": ["int", "long"]},
+                "project_id": {"bsonType": ["int", "long"]},
+                "user_id": {"bsonType": ["int", "long"]},
+                "role": {"bsonType": "string"},
+                "status": {"bsonType": "string"},
+            },
+        }
+    },
+    "activity_logs": {
+        "$jsonSchema": {
+            "bsonType": "object",
+            "required": ["id", "user_id", "action", "entity_type", "summary"],
+            "properties": {
+                "id": {"bsonType": ["int", "long"]},
+                "user_id": {"bsonType": ["int", "long"]},
+                "action": {"bsonType": "string"},
+                "entity_type": {"bsonType": "string"},
+                "summary": {"bsonType": "string"},
+            },
+        }
+    },
 }
 
 
@@ -354,7 +507,43 @@ COLLECTION_INDEXES: dict[str, list[IndexModel]] = {
     "projects": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_projects_id"),
         IndexModel([("user_id", ASCENDING)], name="ix_projects_user_id"),
+        IndexModel([("organization_id", ASCENDING)], name="ix_projects_organization_id"),
         IndexModel([("user_id", ASCENDING), ("updated_at", DESCENDING)], name="ix_projects_user_updated"),
+    ],
+    "organizations": [
+        IndexModel([("id", ASCENDING)], unique=True, name="ux_organizations_id"),
+        IndexModel([("slug", ASCENDING)], unique=True, name="ux_organizations_slug"),
+        IndexModel([("owner_user_id", ASCENDING)], name="ix_organizations_owner"),
+    ],
+    "organization_members": [
+        IndexModel([("id", ASCENDING)], unique=True, name="ux_org_members_id"),
+        IndexModel(
+            [("organization_id", ASCENDING), ("user_id", ASCENDING)],
+            unique=True,
+            name="ux_org_members_org_user",
+        ),
+        IndexModel([("user_id", ASCENDING), ("status", ASCENDING)], name="ix_org_members_user_status"),
+    ],
+    "organization_invitations": [
+        IndexModel([("id", ASCENDING)], unique=True, name="ux_org_invites_id"),
+        IndexModel([("token_hash", ASCENDING)], unique=True, name="ux_org_invites_token_hash"),
+        IndexModel(
+            [("organization_id", ASCENDING), ("status", ASCENDING)],
+            name="ix_org_invites_org_status",
+        ),
+        IndexModel([("email", ASCENDING), ("status", ASCENDING)], name="ix_org_invites_email_status"),
+    ],
+    "project_members": [
+        IndexModel([("id", ASCENDING)], unique=True, name="ux_project_members_id"),
+        IndexModel(
+            [("project_id", ASCENDING), ("user_id", ASCENDING)],
+            unique=True,
+            name="ux_project_members_proj_user",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("status", ASCENDING)],
+            name="ix_project_members_user_status",
+        ),
     ],
     "conversations": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_conversations_id"),
@@ -364,22 +553,41 @@ COLLECTION_INDEXES: dict[str, list[IndexModel]] = {
     "requirements": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_requirements_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_requirements_project_id"),
+        IndexModel([("project_id", ASCENDING), ("id", ASCENDING)], name="ix_requirements_project_id_sort"),
         IndexModel([("project_id", ASCENDING), ("status", ASCENDING)], name="ix_requirements_project_status"),
         IndexModel([("conversation_id", ASCENDING)], name="ix_requirements_conversation_id"),
     ],
     "ambiguities": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_ambiguities_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_ambiguities_project_id"),
+        IndexModel([("project_id", ASCENDING), ("id", ASCENDING)], name="ix_ambiguities_project_id_sort"),
+        IndexModel(
+            [("project_id", ASCENDING), ("resolution_status", ASCENDING), ("id", ASCENDING)],
+            name="ix_ambiguities_project_status_id",
+        ),
         IndexModel([("requirement_id", ASCENDING)], name="ix_ambiguities_requirement_id"),
     ],
     "conflicts": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_conflicts_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_conflicts_project_id"),
+        IndexModel([("project_id", ASCENDING), ("id", ASCENDING)], name="ix_conflicts_project_id_sort"),
+        IndexModel(
+            [("project_id", ASCENDING), ("resolution_status", ASCENDING), ("id", ASCENDING)],
+            name="ix_conflicts_project_status_id",
+        ),
         IndexModel([("requirement_id", ASCENDING)], name="ix_conflicts_requirement_id"),
     ],
     "clarification_questions": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_clarification_questions_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_clarification_questions_project_id"),
+        IndexModel(
+            [("project_id", ASCENDING), ("id", ASCENDING)],
+            name="ix_clarification_questions_project_id_sort",
+        ),
+        IndexModel(
+            [("project_id", ASCENDING), ("status", ASCENDING)],
+            name="ix_clarification_questions_project_status",
+        ),
         IndexModel([("requirement_id", ASCENDING)], name="ix_clarification_questions_requirement_id"),
     ],
     "project_briefs": [
@@ -400,10 +608,18 @@ COLLECTION_INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("id", ASCENDING)], unique=True, name="ux_analysis_runs_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_analysis_runs_project_id"),
         IndexModel([("project_id", ASCENDING), ("created_at", DESCENDING)], name="ix_analysis_runs_project_created"),
+        IndexModel(
+            [("project_id", ASCENDING), ("version_number", DESCENDING)],
+            name="ix_analysis_runs_project_version",
+        ),
     ],
     "uploaded_files": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_uploaded_files_id"),
         IndexModel([("project_id", ASCENDING)], name="ix_uploaded_files_project_id"),
+        IndexModel(
+            [("project_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_uploaded_files_project_created",
+        ),
         IndexModel([("user_id", ASCENDING)], name="ix_uploaded_files_user_id"),
         IndexModel([("stored_filename", ASCENDING)], unique=True, name="ux_uploaded_files_stored_filename"),
         IndexModel([("sha256_checksum", ASCENDING)], name="ix_uploaded_files_sha256"),
@@ -411,9 +627,32 @@ COLLECTION_INDEXES: dict[str, list[IndexModel]] = {
     "background_jobs": [
         IndexModel([("id", ASCENDING)], unique=True, name="ux_background_jobs_id"),
         IndexModel([("user_id", ASCENDING)], name="ix_background_jobs_user_id"),
+        IndexModel(
+            [("user_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_background_jobs_user_created",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("project_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_background_jobs_user_project_created",
+        ),
         IndexModel([("project_id", ASCENDING)], name="ix_background_jobs_project_id"),
         IndexModel([("job_type", ASCENDING)], name="ix_background_jobs_job_type"),
         IndexModel([("status", ASCENDING)], name="ix_background_jobs_status"),
+    ],
+    "activity_logs": [
+        IndexModel([("id", ASCENDING)], unique=True, name="ux_activity_logs_id"),
+        IndexModel(
+            [("project_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_activity_logs_project_created",
+        ),
+        IndexModel(
+            [("user_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_activity_logs_user_created",
+        ),
+        IndexModel(
+            [("organization_id", ASCENDING), ("created_at", DESCENDING)],
+            name="ix_activity_logs_org_created",
+        ),
     ],
 }
 
@@ -455,6 +694,20 @@ async def next_id(db: AsyncDatabase, collection_name: str) -> int:
     return int(doc["seq"])
 
 
+async def reserve_ids(db: AsyncDatabase, collection_name: str, count: int) -> int:
+    """Reserve a contiguous block of `count` sequence IDs and return the first ID."""
+    if count <= 0:
+        return 0
+    doc = await db["counters"].find_one_and_update(
+        {"_id": collection_name},
+        {"$inc": {"seq": count}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    end_seq = int(doc["seq"])
+    return end_seq - count + 1
+
+
 def clean_doc(doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
     if doc is None:
         return None
@@ -470,12 +723,21 @@ async def insert_doc(db: AsyncDatabase, collection_name: str, model: BaseModel) 
     return payload
 
 
+async def insert_docs(db: AsyncDatabase, collection_name: str, models: list[BaseModel]) -> list[dict[str, Any]]:
+    if not models:
+        return []
+    payloads = [m.model_dump() for m in models]
+    docs = [{"_id": p["id"], **p} for p in payloads]
+    await db[collection_name].insert_many(docs)
+    return payloads
+
+
 # ---------------------------------------------------------------------------
 # Referential Integrity / Cascade Helpers
 # ---------------------------------------------------------------------------
 
 async def cascade_delete_project(db: AsyncDatabase, project_id: int) -> None:
-    for col in (
+    child_collections = (
         "conversations",
         "requirements",
         "ambiguities",
@@ -486,8 +748,10 @@ async def cascade_delete_project(db: AsyncDatabase, project_id: int) -> None:
         "analysis_runs",
         "uploaded_files",
         "background_jobs",
-    ):
-        await db[col].delete_many({"project_id": project_id})
+        "project_members",
+        "activity_logs",
+    )
+    await asyncio.gather(*(db[col].delete_many({"project_id": project_id}) for col in child_collections))
     await db["projects"].delete_one({"id": project_id})
 
 

@@ -1,4 +1,4 @@
-﻿# Environment secrets
+# Environment secrets
 .env
 .env.*
 !.env.example
@@ -20,6 +20,7 @@ htmlcov/
 # Node / Next.js
 node_modules/
 .next/
+.next-dev/
 out/
 .turbo/
 npm-debug.log*
@@ -34,3 +35,11 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Dev launcher runtime state
+.briefready-dev.pids.json
+.briefready-autostart.log
+.briefready-backend.log
+.briefready-backend.err.log
+.briefready-frontend.log
+.briefready-frontend.err.log

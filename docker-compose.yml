@@ -1,18 +1,22 @@
 services:
-  postgres:
-    image: postgres:16-alpine
+  mongodb:
+    image: mongo:8
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-briefready}
-      POSTGRES_USER: ${POSTGRES_USER:-briefready}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD before starting compose}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-briefready}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD before starting compose}
+      MONGO_INITDB_DATABASE: ${MONGODB_DB_NAME:-briefready}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mongodb_data:/data/db
+      - mongodb_configdb:/data/configdb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-briefready} -d ${POSTGRES_DB:-briefready}"]
+      test: ["CMD", "mongosh", "--quiet", "127.0.0.1:27017/admin", "--eval", "db.adminCommand({ ping: 1 }).ok"]
       interval: 10s
       timeout: 5s
+      start_period: 15s
       retries: 5
+    networks:
+      - briefready_net
 
   redis:
     image: redis:7-alpine
@@ -26,6 +30,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - briefready_net
 
   backend:
     build:
@@ -33,23 +39,28 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
     env_file:
       - ./backend/.env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-briefready}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-briefready}
+      MONGODB_URL: mongodb://${MONGO_INITDB_ROOT_USERNAME:-briefready}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
+      MONGODB_DB_NAME: ${MONGODB_DB_NAME:-briefready}
       UPLOAD_DIR: /var/lib/briefready/uploads
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      FRONTEND_APP_URL: ${FRONTEND_APP_URL:-http://localhost:3000}
     ports:
       - "8000:8000"
     volumes:
       - uploads_data:/var/lib/briefready/uploads
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)"]
       interval: 15s
       timeout: 5s
-      start_period: 15s
+      start_period: 20s
       retries: 3
+    networks:
+      - briefready_net
 
   frontend:
     build:
@@ -61,10 +72,19 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    environment:
+      API_PROXY_TARGET: ${API_PROXY_TARGET:-http://backend:8000/api}
     ports:
       - "3000:3000"
+    networks:
+      - briefready_net
+
+networks:
+  briefready_net:
+    driver: bridge
 
 volumes:
-  postgres_data:
+  mongodb_data:
+  mongodb_configdb:
   redis_data:
   uploads_data:

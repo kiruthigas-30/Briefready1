@@ -4,6 +4,9 @@ from typing import List, Literal, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_BACKEND_ENV_FILE = _BACKEND_DIR / ".env"
+
 _INSECURE_SECRET_VALUES = {
     "",
     "dev-only-insecure-change-me-in-production-32chars",
@@ -23,7 +26,7 @@ def normalize_database_url(database_url: str) -> str:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_BACKEND_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -111,6 +114,11 @@ class Settings(BaseSettings):
         return self.ENVIRONMENT.strip().lower() == "production"
 
     @property
+    def cookie_domain(self) -> Optional[str]:
+        cleaned = (self.COOKIE_DOMAIN or "").strip()
+        return cleaned or None
+
+    @property
     def cookie_secure(self) -> bool:
         if self.COOKIE_SECURE is not None:
             return self.COOKIE_SECURE
@@ -132,7 +140,8 @@ class Settings(BaseSettings):
 
     @property
     def upload_path(self) -> Path:
-        return Path(self.UPLOAD_DIR)
+        raw = Path(self.UPLOAD_DIR)
+        return raw if raw.is_absolute() else _BACKEND_DIR / raw
 
     def validate_runtime_settings(self) -> None:
         """Fail fast if unsafe placeholder configuration is used in production."""

@@ -7,12 +7,13 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.core.dependencies import get_owned_project
 from app.core.permissions import Permission, require_permission
 from app.database.connection import get_db
-from app.database.models import clean_doc
+from app.database.models import clean_doc, utc_now
 from app.schemas.analysis import (
     AmbiguityResponse,
     AmbiguityUpdateRequest,
     ResolveIssueRequest,
 )
+from app.services.activity_service import record_activity
 
 router = APIRouter(tags=["Ambiguities"])
 
@@ -21,11 +22,12 @@ async def _get_owned_ambiguity(
     db: AsyncDatabase,
     ambiguity_id: int,
     current_user: dict[str, Any],
+    required_permission: Optional[Permission] = None,
 ) -> dict[str, Any]:
     amb = clean_doc(await db["ambiguities"].find_one({"id": ambiguity_id}))
     if not amb:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ambiguity not found.")
-    await get_owned_project(amb["project_id"], current_user, db)
+    await get_owned_project(amb["project_id"], current_user, db, required_permission)
     return amb
 
 
@@ -40,7 +42,7 @@ async def list_project_ambiguities(
     current_user: dict[str, Any] = Depends(require_permission(Permission.AMBIGUITY_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
+    project = await get_owned_project(project_id, current_user, db, Permission.AMBIGUITY_READ)
     filt: dict[str, Any] = {"project_id": project["id"]}
     if resolution_status and resolution_status != "all":
         filt["resolution_status"] = resolution_status
@@ -63,7 +65,7 @@ async def get_ambiguity(
     current_user: dict[str, Any] = Depends(require_permission(Permission.AMBIGUITY_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    return await _get_owned_ambiguity(db, ambiguity_id, current_user)
+    return await _get_owned_ambiguity(db, ambiguity_id, current_user, Permission.AMBIGUITY_READ)
 
 
 @router.put(
@@ -77,18 +79,33 @@ async def update_ambiguity(
     current_user: dict[str, Any] = Depends(require_permission(Permission.AMBIGUITY_WRITE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user)
+    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user, Permission.AMBIGUITY_WRITE)
     updates = {
         field: value.strip() if isinstance(value, str) else value
         for field, value in payload.model_dump(exclude_unset=True).items()
     }
     if updates:
+        if updates.get("resolution_status") in {"resolved", "dismissed"}:
+            updates["resolved_at"] = utc_now()
+            updates["resolved_by_user_id"] = current_user["id"]
+        elif updates.get("resolution_status") == "open":
+            updates["resolved_at"] = None
+            updates["resolved_by_user_id"] = None
         await db["ambiguities"].update_one(
             {"id": amb["id"]},
             {"$set": updates},
         )
         refreshed = clean_doc(
             await db["ambiguities"].find_one({"id": amb["id"]})
+        )
+        await record_activity(
+            db,
+            user_id=current_user["id"],
+            project_id=amb["project_id"],
+            action="ambiguity.update",
+            entity_type="ambiguity",
+            entity_id=amb["id"],
+            summary=f"Updated ambiguity #{amb['id']} ({updates.get('resolution_status', amb['resolution_status'])})",
         )
         return refreshed or amb
     return amb
@@ -105,14 +122,29 @@ async def resolve_ambiguity(
     current_user: dict[str, Any] = Depends(require_permission(Permission.AMBIGUITY_WRITE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user)
-    updates: dict[str, Any] = {"resolution_status": "resolved"}
+    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user, Permission.AMBIGUITY_WRITE)
+    now = utc_now()
+    updates: dict[str, Any] = {
+        "resolution_status": "resolved",
+        "resolved_at": now,
+        "resolved_by_user_id": current_user["id"],
+    }
     if payload and payload.resolution_note and payload.resolution_note.strip():
         note = payload.resolution_note.strip()
+        updates["resolution_note"] = note
         explanation = amb.get("explanation", "")
         if note not in explanation:
             updates["explanation"] = f"{explanation}\nResolution note: {note}".strip()
     await db["ambiguities"].update_one({"id": amb["id"]}, {"$set": updates})
+    await record_activity(
+        db,
+        user_id=current_user["id"],
+        project_id=amb["project_id"],
+        action="ambiguity.resolve",
+        entity_type="ambiguity",
+        entity_id=amb["id"],
+        summary=f"Resolved ambiguity #{amb['id']}",
+    )
     return clean_doc(await db["ambiguities"].find_one({"id": amb["id"]}))
 
 
@@ -126,6 +158,6 @@ async def delete_ambiguity(
     current_user: dict[str, Any] = Depends(require_permission(Permission.AMBIGUITY_DELETE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user)
+    amb = await _get_owned_ambiguity(db, ambiguity_id, current_user, Permission.AMBIGUITY_DELETE)
     await db["ambiguities"].delete_one({"id": amb["id"]})
     return Response(status_code=status.HTTP_204_NO_CONTENT)

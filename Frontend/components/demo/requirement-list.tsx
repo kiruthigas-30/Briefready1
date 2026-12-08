@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -55,20 +55,36 @@ export function RequirementList({ demo }: RequirementListProps) {
   const [addingReq, setAddingReq] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  const [newCriteria, setNewCriteria] = useState("");
   const [newPriority, setNewPriority] = useState<"high" | "medium" | "low">("medium");
   const [newCategory, setNewCategory] = useState("Functional");
 
+  useEffect(() => {
+    setAddingReq(false);
+    setNewTitle("");
+    setNewDesc("");
+    setNewCriteria("");
+  }, [demo.activeProjectId, demo.isAuthenticated]);
+
   const submitNewRequirement = async () => {
-    if (!newTitle.trim() || !newDesc.trim()) return;
-    await demo.addRequirement({
+    if (!newTitle.trim() || !newDesc.trim() || demo.isSaving) return;
+    const acceptance_criteria = newCriteria
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const ok = await demo.addRequirement({
       requirement_title: newTitle.trim(),
       requirement_description: newDesc.trim(),
       priority: newPriority,
       category: newCategory,
+      acceptance_criteria,
     });
-    setNewTitle("");
-    setNewDesc("");
-    setAddingReq(false);
+    if (ok) {
+      setNewTitle("");
+      setNewDesc("");
+      setNewCriteria("");
+      setAddingReq(false);
+    }
   };
 
   return (
@@ -113,6 +129,43 @@ export function RequirementList({ demo }: RequirementListProps) {
         </div>
       </div>
 
+      {demo.isAuthenticated && demo.items.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={demo.reqSearch}
+            onChange={(e) => demo.setReqSearch(e.target.value)}
+            placeholder="Search requirements..."
+            aria-label="Search requirements"
+            className="min-w-[150px] flex-1 rounded-xl border border-brand-deep/15 bg-brand-bg/50 px-3 py-1.5 text-xs outline-none focus:border-brand-purple"
+          />
+          <select
+            value={demo.reqCategory}
+            onChange={(e) => demo.setReqCategory(e.target.value)}
+            aria-label="Filter requirements by category"
+            className="rounded-xl border border-brand-deep/15 bg-brand-bg/50 px-2.5 py-1.5 text-xs outline-none focus:border-brand-purple"
+          >
+            <option value="all">All categories</option>
+            {demo.categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+          <select
+            value={demo.reqPriority}
+            onChange={(e) => demo.setReqPriority(e.target.value as "all" | "high" | "medium" | "low")}
+            aria-label="Filter requirements by priority"
+            className="rounded-xl border border-brand-deep/15 bg-brand-bg/50 px-2.5 py-1.5 text-xs outline-none focus:border-brand-purple"
+          >
+            <option value="all">All priorities</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+      )}
+
       {addingReq && demo.isAuthenticated && (
         <div className="mt-4 space-y-2 rounded-2xl bg-brand-bg p-4">
           <input
@@ -128,6 +181,13 @@ export function RequirementList({ demo }: RequirementListProps) {
             onChange={(e) => setNewDesc(e.target.value)}
             placeholder="Requirement description"
             className="w-full rounded-xl border border-brand-deep/15 bg-white px-3 py-2 text-sm outline-none focus:border-brand-purple"
+          />
+          <textarea
+            rows={2}
+            value={newCriteria}
+            onChange={(e) => setNewCriteria(e.target.value)}
+            placeholder="Acceptance criteria (optional, one per line)"
+            className="w-full rounded-xl border border-brand-deep/15 bg-white px-3 py-2 text-xs outline-none focus:border-brand-purple"
           />
           <div className="flex flex-wrap gap-2">
             <select
@@ -175,7 +235,7 @@ export function RequirementList({ demo }: RequirementListProps) {
           <li className="rounded-xl bg-brand-bg p-4 text-sm text-brand-deep/60">
             {demo.isAuthenticated && demo.items.length === 0
               ? "No requirements extracted yet. Submit a client request on the left to analyse it."
-              : "No requirements in this category."}
+              : "No requirements match the current filters."}
           </li>
         )}
       </ul>
@@ -189,22 +249,66 @@ export function RequirementList({ demo }: RequirementListProps) {
               key={conflict.id}
               className="rounded-2xl border border-status-missing/25 bg-status-missing/5 p-4 text-xs"
             >
-              <p className="flex items-center gap-1.5 font-semibold text-status-missing">
-                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                Requirement conflict detected ({conflict.severity})
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 font-semibold text-status-missing">
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                  Conflict ({conflict.resolution_status}) · {conflict.severity}
+                </p>
+                {conflict.resolution_status === "open" && (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={demo.isSaving}
+                      onClick={() => void demo.resolveConflict(conflict.id, "resolved")}
+                      className="rounded-full bg-brand-deep px-2.5 py-1 text-[11px] font-semibold text-white"
+                    >
+                      Resolve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={demo.isSaving}
+                      onClick={() => void demo.resolveConflict(conflict.id, "dismissed")}
+                      className="rounded-full border border-brand-deep/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-deep"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </div>
               <p className="mt-1 font-medium text-brand-deep">{conflict.conflicting_statement}</p>
               <p className="mt-1 text-brand-deep/75">{conflict.explanation}</p>
             </div>
           ))}
-          {demo.ambiguities.slice(0, 3).map((amb) => (
+          {demo.ambiguities.slice(0, 4).map((amb) => (
             <div
               key={amb.id}
               className="rounded-2xl border border-status-unclear/35 bg-status-unclear/10 p-4 text-xs"
             >
-              <p className="font-semibold text-[#A16207]">
-                Ambiguity ({amb.resolution_status}) · {amb.severity}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-[#A16207]">
+                  Ambiguity ({amb.resolution_status}) · {amb.severity}
+                </p>
+                {amb.resolution_status === "open" && (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={demo.isSaving}
+                      onClick={() => void demo.resolveAmbiguity(amb.id, "resolved")}
+                      className="rounded-full bg-brand-purple px-2.5 py-1 text-[11px] font-semibold text-white"
+                    >
+                      Resolve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={demo.isSaving}
+                      onClick={() => void demo.resolveAmbiguity(amb.id, "dismissed")}
+                      className="rounded-full border border-brand-deep/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-deep"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </div>
               <p className="mt-1 font-medium text-brand-deep">&ldquo;{amb.ambiguous_statement}&rdquo;</p>
               <p className="mt-1 text-brand-deep/75">{amb.explanation}</p>
             </div>
@@ -243,6 +347,7 @@ function RequirementRow({
           <span className="mt-0.5 block text-xs text-brand-deep/55">
             {item.category}
             {item.priority ? ` · ${item.priority} priority` : ""}
+            {item.manuallyEdited ? " · Edited" : ""}
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-2">
@@ -267,20 +372,31 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(item.title);
   const [editDescription, setEditDescription] = useState(item.explanation);
+  const [editCriteria, setEditCriteria] = useState((item.acceptanceCriteria ?? []).join("\n"));
 
   const startEdit = () => {
     setEditTitle(item.title);
     setEditDescription(item.explanation);
+    setEditCriteria((item.acceptanceCriteria ?? []).join("\n"));
     setEditing(true);
   };
 
   const saveEdit = async () => {
-    if (!item.backendId || editTitle.trim().length < 2 || editDescription.trim().length < 3) return;
-    await demo.updateRequirementDetails(item.backendId, {
+    if (!item.backendId || demo.isSaving || editTitle.trim().length < 2 || editDescription.trim().length < 3) {
+      return;
+    }
+    const acceptance_criteria = editCriteria
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const ok = await demo.updateRequirementDetails(item.backendId, {
       requirement_title: editTitle.trim(),
       requirement_description: editDescription.trim(),
+      acceptance_criteria,
     });
-    setEditing(false);
+    if (ok) {
+      setEditing(false);
+    }
   };
 
   return (
@@ -289,7 +405,14 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
         <div className="flex items-start gap-3">
           <Icon className={cn("mt-0.5 h-5 w-5 shrink-0", meta.text)} aria-hidden="true" />
           <div className="min-w-0">
-            <p className="font-heading text-base font-semibold">{item.title}</p>
+            <p className="font-heading text-base font-semibold">
+              {item.title}
+              {item.manuallyEdited && (
+                <span className="ml-2 rounded-full bg-brand-violet/15 px-2 py-0.5 text-[10px] font-semibold text-brand-purple">
+                  Protected edit
+                </span>
+              )}
+            </p>
             <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-brand-deep/75">
               {item.explanation}
             </p>
@@ -335,6 +458,14 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
             aria-label="Edit requirement description"
             className="w-full rounded-lg border border-brand-deep/15 px-3 py-1.5 text-sm outline-none focus:border-brand-purple"
           />
+          <textarea
+            rows={2}
+            value={editCriteria}
+            onChange={(e) => setEditCriteria(e.target.value)}
+            aria-label="Edit acceptance criteria"
+            placeholder="Acceptance criteria (one per line)"
+            className="w-full rounded-lg border border-brand-deep/15 px-3 py-1.5 text-xs outline-none focus:border-brand-purple"
+          />
           <div className="flex gap-2">
             <button
               type="button"
@@ -355,6 +486,17 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
         </div>
       )}
 
+      {item.acceptanceCriteria && item.acceptanceCriteria.length > 0 && (
+        <div className="mt-4 rounded-xl bg-white p-3.5 text-xs text-brand-deep/80">
+          <p className="font-semibold text-brand-purple">Acceptance criteria</p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4">
+            {item.acceptanceCriteria.map((crit) => (
+              <li key={crit}>{crit}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="mt-4 flex gap-3 rounded-xl bg-white p-3.5 text-xs leading-relaxed text-brand-deep/70">
         <Quote className="mt-0.5 h-4 w-4 shrink-0 text-brand-purple" aria-hidden="true" />
         <p>
@@ -371,6 +513,7 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
             </label>
             <select
               id="req-priority"
+              disabled={demo.isSaving}
               value={item.priority ?? "medium"}
               onChange={(e) =>
                 void demo.updateRequirementPriority(
@@ -378,7 +521,7 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
                   e.target.value as "high" | "medium" | "low",
                 )
               }
-              className="rounded-lg border border-brand-deep/15 bg-white px-2.5 py-1 text-xs font-medium text-brand-deep"
+              className="rounded-lg border border-brand-deep/15 bg-white px-2.5 py-1 text-xs font-medium text-brand-deep disabled:opacity-50"
             >
               <option value="high">High</option>
               <option value="medium">Medium</option>
@@ -411,11 +554,11 @@ function RequirementDetail({ demo, item }: { demo: DemoState; item: DemoRequirem
               onClick={() => void demo.confirmRevision(item.id)}
               className="mt-3 rounded-full bg-brand-deep px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-purple"
             >
-              Confirm revised requirement
+              Confirm &amp; update requirement
             </button>
           ) : (
-            <p className="mt-2 text-xs font-semibold text-status-confirmed">
-              Revised requirement confirmed.
+            <p className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-status-confirmed">
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Revision approved
             </p>
           )}
         </div>

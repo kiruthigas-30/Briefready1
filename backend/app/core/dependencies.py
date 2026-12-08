@@ -2,7 +2,7 @@ from collections import defaultdict, deque
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,8 +20,9 @@ bearer_scheme = HTTPBearer(auto_error=False)
 # Thread-safe sliding-window rate limiter per route bucket & client key.
 _RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 _RATE_LOCK = threading.Lock()
+_REDIS_LOCK = threading.Lock()
 _MAX_IN_MEMORY_BUCKETS = 2000
-_REDIS_CLIENTS: dict[str, object] = {}
+_REDIS_CLIENTS: dict[str, Any] = {}
 
 
 def reset_rate_limits() -> None:
@@ -59,12 +60,13 @@ def _check_redis_rate_limit(redis_url: str, key: str, limit_per_minute: int) -> 
         return None
 
     try:
-        client = _REDIS_CLIENTS.get(redis_url)
-        if client is None:
-            client = redis.Redis.from_url(
-                redis_url, socket_timeout=0.5, socket_connect_timeout=0.5
-            )
-            _REDIS_CLIENTS[redis_url] = client
+        with _REDIS_LOCK:
+            client = _REDIS_CLIENTS.get(redis_url)
+            if client is None:
+                client = redis.Redis.from_url(
+                    redis_url, socket_timeout=0.5, socket_connect_timeout=0.5
+                )
+                _REDIS_CLIENTS[redis_url] = client
         minute_slot = int(time.time() // 60)
         redis_key = f"briefready:rl:{key}:{minute_slot}"
         pipeline = client.pipeline()
@@ -78,7 +80,9 @@ def _check_redis_rate_limit(redis_url: str, key: str, limit_per_minute: int) -> 
         return None
 
 
-def enforce_rate_limit(bucket: str, limit_per_minute: Optional[int] = None, *, setting_attr: Optional[str] = None):
+def enforce_rate_limit(
+    bucket: str, limit_per_minute: Optional[int] = None, *, setting_attr: Optional[str] = None
+) -> Callable[[Request], None]:
     def _checker(request: Request) -> None:
         settings = get_settings()
         if settings.ENVIRONMENT.strip().lower() == "test":
@@ -204,10 +208,12 @@ async def get_current_user(
     return user
 
 
-async def get_owned_project(project_id: int, current_user: dict, db: AsyncDatabase) -> dict:
-    project = clean_doc(await db["projects"].find_one({"id": project_id}))
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
-    if project["user_id"] != current_user["id"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
-    return project
+async def get_owned_project(
+    project_id: int,
+    current_user: dict,
+    db: AsyncDatabase,
+    required_permission=None,
+) -> dict:
+    from app.core.permissions import resolve_project_access
+
+    return await resolve_project_access(project_id, current_user, db, required_permission)

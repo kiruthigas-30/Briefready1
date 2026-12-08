@@ -1,15 +1,18 @@
 import {
   ApiRequestError,
   apiRequest,
+  apiRequestWithHeaders,
   clearAccessToken,
+  refreshSessionSingleFlight,
   setAccessToken,
   type FieldErrors,
 } from "@/lib/api/client";
-import type {
-  LoginApiValues,
-  RegisterValues,
-  SafeUser,
-  UserRole,
+import {
+  isClientRole,
+  isUserRole,
+  type LoginApiValues,
+  type RegisterValues,
+  type SafeUser,
 } from "@/lib/auth-validation";
 
 export { ApiRequestError, type FieldErrors };
@@ -20,16 +23,28 @@ type BackendUser = {
   email: string;
   workspace_name: string;
   role: string;
+  email_verified?: boolean;
   created_at: string;
+  updated_at?: string;
+};
+
+type SessionCheckResponse = {
+  authenticated: boolean;
+  user: BackendUser | null;
 };
 
 function mapBackendUser(raw: BackendUser): SafeUser {
+  const role = isUserRole(raw.role)
+    ? raw.role
+    : isClientRole(raw.role)
+      ? "Client"
+      : "Freelancer";
   return {
     id: String(raw.id),
     fullName: raw.full_name,
     email: raw.email,
     workspaceName: raw.workspace_name,
-    role: raw.role as UserRole,
+    role,
     createdAt: raw.created_at,
   };
 }
@@ -39,7 +54,15 @@ export async function registerUser(
 ): Promise<{ user: SafeUser; message: string }> {
   const data = await apiRequest<{ user: BackendUser; message: string }>("/auth/register", {
     method: "POST",
-    body: JSON.stringify(values),
+    body: JSON.stringify({
+      full_name: values.fullName,
+      email: values.workEmail,
+      password: values.password,
+      confirm_password: values.confirmPassword,
+      workspace_name: values.workspaceName,
+      role: values.role,
+      terms: values.terms,
+    }),
   });
   return {
     user: mapBackendUser(data.user),
@@ -143,17 +166,34 @@ export async function logoutUser(): Promise<{ ok: boolean; message: string }> {
   }
 }
 
-export async function fetchCurrentUser(): Promise<SafeUser | null> {
+export async function fetchCurrentUser(signal?: AbortSignal): Promise<SafeUser | null> {
   try {
-    const data = await apiRequest<{ authenticated: boolean; user: BackendUser | null }>(
-      "/auth/session",
-      {
-        method: "GET",
-        cache: "no-store",
-      },
-    );
-    return data.authenticated && data.user ? mapBackendUser(data.user) : null;
+    const { data, headers } = await apiRequestWithHeaders<SessionCheckResponse>("/auth/session", {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    });
+    if (data.authenticated && data.user) {
+      return mapBackendUser(data.user);
+    }
+    if (headers.get("x-briefready-can-refresh") === "true") {
+      const refreshedToken = await refreshSessionSingleFlight(signal);
+      if (refreshedToken) {
+        const refreshed = await apiRequest<SessionCheckResponse>("/auth/session", {
+          method: "GET",
+          cache: "no-store",
+          signal,
+        });
+        if (refreshed.authenticated && refreshed.user) {
+          return mapBackendUser(refreshed.user);
+        }
+      }
+    }
+    return null;
   } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
     if (error instanceof ApiRequestError && error.status === 401) {
       clearAccessToken();
     }

@@ -1,16 +1,29 @@
 "use client";
 
-import { useState } from "react";
-import { Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Pencil, Plus, RotateCcw } from "lucide-react";
+import { cn } from "@/lib/utils";
 import type { DemoState } from "./use-demo-state";
 
 export function ClarificationCenter({ demo }: { demo: DemoState }) {
-  const questions = demo.questions;
+  const questions = demo.visibleQuestions;
   const [activeId, setActiveId] = useState<string>(questions[0]?.id ?? "");
   const [draft, setDraft] = useState("");
+  const [confirmLinked, setConfirmLinked] = useState(false);
+  const [editingAnswer, setEditingAnswer] = useState(false);
   const [addingQuestion, setAddingQuestion] = useState(false);
   const [newQuestion, setNewQuestion] = useState("");
   const [newReason, setNewReason] = useState("");
+
+  useEffect(() => {
+    setDraft("");
+    setConfirmLinked(false);
+    setEditingAnswer(false);
+    setAddingQuestion(false);
+    setNewQuestion("");
+    setNewReason("");
+    setActiveId("");
+  }, [demo.activeProjectId, demo.isAuthenticated]);
 
   const question = questions.find((q) => q.id === activeId) ?? questions[0] ?? null;
   const linked = question?.requirementId
@@ -25,20 +38,31 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
   const selectQuestion = (id: string) => {
     setActiveId(id);
     setDraft("");
+    setEditingAnswer(false);
   };
 
   const submit = async () => {
-    if (!question || !draft.trim()) return;
-    await demo.submitAnswer(question.id, draft);
-    setDraft("");
+    if (!question || !draft.trim() || demo.isSaving) return;
+    const ok = await demo.submitAnswer(question.id, draft, confirmLinked);
+    if (ok) {
+      setDraft("");
+      setEditingAnswer(false);
+      setConfirmLinked(false);
+    }
   };
 
   const submitNewQuestion = async () => {
-    if (!newQuestion.trim()) return;
-    await demo.addClarification(newQuestion.trim(), newReason.trim(), demo.selected?.backendId);
-    setNewQuestion("");
-    setNewReason("");
-    setAddingQuestion(false);
+    if (!newQuestion.trim() || demo.isSaving) return;
+    const ok = await demo.addClarification(
+      newQuestion.trim(),
+      newReason.trim(),
+      demo.selected?.backendId,
+    );
+    if (ok) {
+      setNewQuestion("");
+      setNewReason("");
+      setAddingQuestion(false);
+    }
   };
 
   return (
@@ -65,6 +89,27 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
           </button>
         )}
       </div>
+
+      {demo.isAuthenticated && demo.questions.length > 0 && (
+        <div className="mt-4 inline-flex rounded-full bg-brand-bg p-1 text-xs">
+          {(["all", "pending", "answered", "confirmed"] as const).map((statusTab) => {
+            const active = demo.clarificationFilter === statusTab;
+            return (
+              <button
+                key={statusTab}
+                type="button"
+                onClick={() => demo.setClarificationFilter(statusTab)}
+                className={cn(
+                  "rounded-full px-3 py-1 font-semibold capitalize transition",
+                  active ? "bg-brand-deep text-white shadow" : "text-brand-deep/65 hover:text-brand-deep",
+                )}
+              >
+                {statusTab}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {addingQuestion && demo.isAuthenticated && (
         <div className="mt-4 space-y-2 rounded-2xl bg-brand-bg p-4">
@@ -130,7 +175,7 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
                   </span>
                   {answered && (
                     <span className="shrink-0 rounded-full bg-status-confirmed/15 px-2 py-0.5 text-[10px] font-semibold text-status-confirmed">
-                      Answered
+                      {q.status === "confirmed" ? "Confirmed" : "Answered"}
                     </span>
                   )}
                 </button>
@@ -149,9 +194,42 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
                 <p className="mt-1 text-xs text-brand-deep/65">{question.reason}</p>
               )}
 
-              {existingAnswer ? (
+              {question.contradictionWarning && (
+                <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-status-missing/10 px-3 py-1.5 text-xs font-medium text-status-missing">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {question.contradictionWarning}
+                </p>
+              )}
+
+              {existingAnswer && !editingAnswer ? (
                 <div className="mt-3 rounded-xl bg-white p-3.5">
-                  <p className="text-xs font-semibold text-brand-purple">Client answered</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-brand-purple">Client answered</p>
+                    {demo.isAuthenticated && question.backendId && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(existingAnswer);
+                            setEditingAnswer(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-deep/75 hover:text-brand-purple"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" /> Edit answer
+                        </button>
+                        {question.status !== "pending" && (
+                          <button
+                            type="button"
+                            disabled={demo.isSaving}
+                            onClick={() => void demo.reopenClarification(question.backendId!)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A16207] hover:underline"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" /> Reopen
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <p className="mt-1 text-sm text-brand-deep/85">&ldquo;{existingAnswer}&rdquo;</p>
                 </div>
               ) : (
@@ -167,6 +245,17 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
                     placeholder="Type the client's answer, or insert the sample response."
                     className="mt-3 w-full resize-none rounded-xl border border-brand-deep/15 bg-white p-3 text-sm outline-none transition focus:border-brand-purple focus:ring-4 focus:ring-brand-violet/25"
                   />
+                  {demo.isAuthenticated && question.requirementId && (
+                    <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-xs text-brand-deep/75">
+                      <input
+                        type="checkbox"
+                        checked={confirmLinked}
+                        onChange={(e) => setConfirmLinked(e.target.checked)}
+                        className="rounded border-brand-deep/25 accent-brand-purple"
+                      />
+                      Confirm linked requirement upon saving
+                    </label>
+                  )}
                   <div className="mt-3 flex flex-wrap gap-2">
                     {question.sampleAnswer && (
                       <button
@@ -183,8 +272,20 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
                       disabled={!draft.trim() || demo.isSaving}
                       className="rounded-full bg-brand-purple px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-deep disabled:opacity-40"
                     >
-                      Submit response
+                      {editingAnswer ? "Update answer" : "Submit answer"}
                     </button>
+                    {editingAnswer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAnswer(false);
+                          setDraft("");
+                        }}
+                        className="rounded-full border border-brand-deep/15 bg-white px-3 py-2 text-xs font-semibold text-brand-deep"
+                      >
+                        Cancel
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -192,8 +293,10 @@ export function ClarificationCenter({ demo }: { demo: DemoState }) {
           )}
         </>
       ) : (
-        <p className="mt-5 rounded-2xl bg-brand-bg p-4 text-sm text-brand-deep/60">
-          Run AI analysis on a client request to generate targeted clarification questions.
+        <p className="mt-5 rounded-2xl bg-brand-bg p-4 text-sm text-brand-deep/65">
+          {demo.isAuthenticated
+            ? "No clarification questions matching this filter."
+            : "No clarification questions available."}
         </p>
       )}
     </section>

@@ -1,6 +1,6 @@
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.core.dependencies import get_owned_project
@@ -16,6 +16,7 @@ from app.services.clarification_service import (
     answer_clarification,
     create_clarification,
     list_clarifications,
+    reopen_clarification,
 )
 
 router = APIRouter(tags=["Clarifications"])
@@ -27,11 +28,12 @@ router = APIRouter(tags=["Clarifications"])
 )
 async def get_project_clarifications(
     project_id: int,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
     current_user: dict[str, Any] = Depends(require_permission(Permission.CLARIFICATION_READ)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
-    return await list_clarifications(db, project["id"])
+    project = await get_owned_project(project_id, current_user, db, Permission.CLARIFICATION_READ)
+    return await list_clarifications(db, project["id"], status_filter)
 
 
 @router.post(
@@ -45,8 +47,13 @@ async def add_project_clarification(
     current_user: dict[str, Any] = Depends(require_permission(Permission.CLARIFICATION_CREATE)),
     db: AsyncDatabase = Depends(get_db),
 ):
-    project = await get_owned_project(project_id, current_user, db)
-    return await create_clarification(db, project, payload)
+    project = await get_owned_project(project_id, current_user, db, Permission.CLARIFICATION_CREATE)
+    return await create_clarification(
+        db,
+        project,
+        payload,
+        created_by_user_id=current_user["id"],
+    )
 
 
 @router.put(
@@ -67,5 +74,40 @@ async def submit_clarification_answer(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Clarification question not found.",
         )
-    await get_owned_project(question["project_id"], current_user, db)
-    return await answer_clarification(db, question, payload)
+    await get_owned_project(
+        question["project_id"], current_user, db, Permission.CLARIFICATION_ANSWER
+    )
+    return await answer_clarification(
+        db,
+        question,
+        payload,
+        answered_by_user_id=current_user["id"],
+    )
+
+
+@router.post(
+    "/clarifications/{question_id}/reopen",
+    response_model=ClarificationQuestionResponse,
+    summary="Reopen an answered clarification question for renewed review",
+)
+async def reopen_clarification_question(
+    question_id: int,
+    current_user: dict[str, Any] = Depends(require_permission(Permission.CLARIFICATION_ANSWER)),
+    db: AsyncDatabase = Depends(get_db),
+):
+    question = clean_doc(
+        await db["clarification_questions"].find_one({"id": question_id})
+    )
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Clarification question not found.",
+        )
+    await get_owned_project(
+        question["project_id"], current_user, db, Permission.CLARIFICATION_ANSWER
+    )
+    return await reopen_clarification(
+        db,
+        question,
+        reopened_by_user_id=current_user["id"],
+    )

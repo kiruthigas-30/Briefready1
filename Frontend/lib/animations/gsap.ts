@@ -8,4 +8,4 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 // so the plugins are registered exactly once.
 gsap.registerPlugin(ScrollTrigger, ScrollToPlugin);
 
-export { gsap, ScrollToPlugin, ScrollTrigger };
+export { gsap, ScrollTrigger };

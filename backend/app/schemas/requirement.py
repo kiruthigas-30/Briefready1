@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 RequirementType = Literal[
     "functional",
@@ -24,6 +24,8 @@ class RequirementCreate(BaseModel):
     confidence_score: float = Field(default=0.75, ge=0.0, le=1.0)
     status: RequirementStatus = "confirmed"
     source_reference: Optional[str] = Field(default=None, max_length=2000)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    reject_duplicates: bool = False
 
 
 class RequirementUpdate(BaseModel):
@@ -34,11 +36,10 @@ class RequirementUpdate(BaseModel):
     priority: Optional[RequirementPriority] = None
     status: Optional[RequirementStatus] = None
     source_reference: Optional[str] = Field(default=None, max_length=2000)
+    acceptance_criteria: Optional[list[str]] = None
 
 
 class RequirementResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     project_id: int
     conversation_id: Optional[int] = None
@@ -50,5 +51,10 @@ class RequirementResponse(BaseModel):
     confidence_score: float
     status: str
     source_reference: Optional[str] = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    manually_edited: bool = False
+    edited_by_user_id: Optional[int] = None
+    change_history: list[dict[str, Any]] = Field(default_factory=list)
+    duplicate_warning: Optional[str] = None
     created_at: datetime
     updated_at: datetime

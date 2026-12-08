@@ -1,95 +1,73 @@
-# BriefReady: Public Frontend
+# BriefReady Frontend (Next.js 15 + React 19)
 
-The public-facing frontend for **BriefReady**, an AI-powered project scope and requirement intelligence platform.
-
-This build is frontend only. It uses predefined sample data. It does not connect to MongoDB, Gemini, or any authentication backend.
+The interactive web application for **BriefReady**, pairing a scroll-linked 39-frame cinematic entrance hero and botanical surface layers with a full-stack requirement analysis workspace backed by FastAPI + MongoDB.
 
 ## Stack
 
-- Next.js 15 (App Router) with React 19 and TypeScript
-- Tailwind CSS 3 (brand tokens in `tailwind.config.ts`)
-- GSAP and ScrollTrigger (via `@gsap/react`) for scroll-driven motion
-- Motion for React (`motion/react`) for modal, menu and state transitions
-- React Hook Form and Zod for form validation
-- Lucide React for icons
-- Space Grotesk (headings) and Inter (body) via `next/font`
+- **Next.js 15** (App Router) with **React 19** and **TypeScript** (`strict: true`)
+- **Tailwind CSS 3** (`tailwind.config.ts`)
+- **GSAP + ScrollTrigger** (`@gsap/react`) for scroll-linked hero frame choreography
+- **Motion for React** (`motion/react`) for modal and UI transitions
+- **React Hook Form + Zod** for client validation
+- **ESLint 9** + `eslint-config-next@15.5.29` (`eslint.config.mjs`)
 
-## Getting started
+## Project Structure
 
-```bash
-npm install
+```text
+Frontend/
+├── app/
+│   ├── api/[...path]/route.ts       # Runtime Node API proxy (reads API_PROXY_TARGET dynamically)
+│   ├── background/[filename]/route.ts # Serves 39 tracked _000.._038 hero JPEGs with ETag 304 caching
+│   ├── blank-page-bg/route.ts       # Serves botanical background WebP with ETag 304 caching
+│   ├── globals.css, icon.svg, layout.tsx, page.tsx
+├── components/
+│   ├── auth/                        # AuthModalProvider & Login/Register modal with focus restoration
+│   ├── demo/                        # Interactive DemoWorkspace (public preview + authenticated workspace)
+│   ├── layout/                      # Navbar & Footer
+│   ├── sections/                    # Hero, HeroSequenceCanvas, DoorwayFallback, HowItWorks, Features, FinalCta
+│   └── ui/                          # AmbientCanvas (pauses when offscreen/hidden), BriefReadyLogo
+├── hooks/                           # useActiveSection, useReducedMotion
+├── lib/
+│   ├── animations/                  # GSAP registration & smooth scroll helpers
+│   ├── api/                         # client.ts (timeout/401 refresh lock), auth.ts, workspace.ts, organizations.ts
+│   ├── auth-validation.ts           # Login/Register Zod schemas & role type guards
+│   ├── hero-frames.ts               # Exact manifest of 39 tracked frames (_000 through _038)
+│   └── sample-data.ts               # Unauthenticated public demo dataset
+├── tests/                           # Node native test runner suite (client & schema tests)
+├── Background/                      # 39 hero JPEG frames
+├── blank page bg/                   # Botanical WebP artwork
+├── Dockerfile                       # Multi-stage non-root Node 20 container
+└── eslint.config.mjs                # Next.js Core Web Vitals + TypeScript flat ESLint config
+```
+
+## Environment Variables
+
+Copy `.env.example` to `.env.local` for local development:
+
+```powershell
+copy .env.example .env.local
+```
+
+- `NEXT_PUBLIC_API_URL` (default `http://localhost:8000/api`): Browser-visible API base. Any loopback URL automatically routes browser requests through same-origin `/api/*` so `SameSite=Lax` HttpOnly auth cookies stay first-party.
+- `API_PROXY_TARGET` (local default `http://127.0.0.1:8000/api`, Docker default `http://backend:8000/api`): Server-side destination used at runtime by `app/api/[...path]/route.ts`.
+
+Never place backend secrets or MongoDB credentials in Frontend environment variables.
+
+## Running Locally & Testing
+
+```powershell
+cd Frontend
+npm ci
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open `http://localhost:3000`.
 
-Other scripts: `npm run build`, `npm start`, `npm run lint`.
+Quality checks:
 
-## Hero media
-
-The hero uses `public/media/doorway-to-garden.mp4` if present. Place your supplied cinematic video there. If the file is missing or fails to load, the hero shows a built-in CSS doorway-to-garden scene. No video was supplied with this build, so the fallback is the one currently shown.
-
-The video is an ordinary MP4, not a frame sequence, so it is not scrubbed by seeking. Scroll drives the camera approach (scale), the golden mist and the copy fade, all through ScrollTrigger. This keeps the effect smooth and reversible without relying on video seek performance.
-
-## Project structure
-
+```powershell
+npm test             # Node native unit/contract tests (tests/*.test.ts)
+npx tsc --noEmit     # Strict TypeScript compilation check
+npm run lint         # ESLint (next/core-web-vitals + next/typescript)
+npm run build        # Production build check
 ```
-app/
-  layout.tsx              Root layout: fonts, metadata, auth provider, navbar
-  page.tsx                The single long-scrolling page
-  globals.css             Base styles, keyframes, reduced-motion rules
-components/
-  auth/                   Login and register modal, provider and context hook
-  layout/                 Navbar (sticky, active indicator, mobile menu), footer
-  sections/               Hero, hero fallback, How It Works, Features, Final CTA
-  demo/                   Interactive demo workspace (state, panels, brief preview)
-  ui/                     Logo, ambient canvas (petals and motes)
-hooks/                    useReducedMotion, useActiveSection
-lib/
-  animations/gsap.ts      Single GSAP and ScrollTrigger registration point
-  sample-data.ts          Demo request, requirements, questions, brief content
-  nav.ts                  Navigation items and section ids
-  motion.ts, utils.ts     Small helpers
-```
-
-## Experience map
-
-| Experience | Where it lives |
-| --- | --- |
-| Landing and cinematic hero | `#home` (`components/sections/hero.tsx`) |
-| How It Works | `#how-it-works` |
-| Features | `#features` |
-| Login | Modal, opened from navbar, mobile menu, or footer |
-| Register | Modal, opened from navbar, mobile menu, final CTA, or footer |
-| Live Demo | `#demo` (`components/demo/`) |
-
-## Demo behaviour
-
-- Classification counts (4 confirmed, 2 unclear, 2 missing) are derived from the sample dataset.
-- Filter tabs update the visible list. Selecting an item highlights its source phrase in the request and shows its explanation and evidence.
-- Clarification answers move the linked item to "Pending review". Confirming the revision marks it confirmed, and the counts and brief update.
-- Everything is held in memory per page load.
-
-## Auth behaviour
-
-Login and register validate input and show loading states. They never authenticate or create accounts. After submit, they show a notice saying the feature is a frontend preview. The Google button is a clearly labelled placeholder.
-
-## Accessibility and motion
-
-- Reduced motion is respected in CSS and in JavaScript. GSAP timelines and the ambient canvas are skipped.
-- Modals trap focus, close with Escape, and restore focus to the trigger.
-- Semantic landmarks, labelled form fields, `aria-invalid` and `aria-describedby` on errors, and visible focus rings.
-
-## Known placeholders
-
-- Footer links to Terms of Service and Privacy Policy point to `#terms` and `#privacy`. Add those pages or update the links when the legal copy exists.
-- Recharts was listed in the brief as "where required". No chart is needed in the current demo, so it is not installed.
-
-## Recommended next steps
-
-1. Add the supplied hero video and optionally a poster image for faster first paint.
-2. Replace the CSS doorway fallback with an optimised WebP still of the two reference images.
-3. Move `sample-data.ts` behind an API layer when the backend is ready.
-4. Wire the auth forms to the real authentication flow with server-side validation.
-5. Add Playwright tests for modal focus behaviour, demo state transitions, and reduced-motion output.
-6. Add an OG image and structured metadata for search and sharing.

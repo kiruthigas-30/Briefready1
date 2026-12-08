@@ -79,7 +79,7 @@ def auth_headers(client: TestClient) -> dict[str, str]:
             "password": "StrongPassword123!",
             "confirmPassword": "StrongPassword123!",
             "workspaceName": "Alice Studio",
-            "role": "Project Manager",
+            "role": "Freelancer",
             "terms": True,
         },
     )

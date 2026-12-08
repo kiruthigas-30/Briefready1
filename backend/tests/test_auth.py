@@ -277,7 +277,7 @@ def test_forgot_reset_change_password_and_email_verification(client: TestClient,
                 "password": "InitialPassword123!",
                 "confirmPassword": "InitialPassword123!",
                 "workspaceName": "Verify Co",
-                "role": "Project Manager",
+                "role": "Freelancer",
                 "terms": True,
             },
         )

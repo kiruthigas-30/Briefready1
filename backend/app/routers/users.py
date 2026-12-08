@@ -7,7 +7,8 @@ from app.core.config import get_settings
 from app.core.dependencies import get_current_user
 from app.core.permissions import get_permissions_for_role, require_role
 from app.database.connection import get_db
-from app.database.models import clean_doc, clean_docs, utc_now
+from app.database.models import clean_doc, utc_now
+from app.routers.auth import clear_auth_cookies
 from app.schemas.auth import GenericAuthResponse
 from app.schemas.user import UserPasswordChangeRequest, UserResponse, UserUpdateRequest
 from app.services.auth_service import change_user_password
@@ -73,18 +74,7 @@ async def update_password(
     db: AsyncDatabase = Depends(get_db),
 ):
     await change_user_password(db, current_user, payload.current_password, payload.new_password)
-    current_settings = get_settings()
-    for key, path in (
-        (current_settings.COOKIE_NAME, "/"),
-        (current_settings.REFRESH_COOKIE_NAME, "/api/auth"),
-    ):
-        response.delete_cookie(
-            key=key,
-            httponly=True,
-            samesite=current_settings.COOKIE_SAMESITE,
-            secure=current_settings.cookie_secure,
-            path=path,
-        )
+    clear_auth_cookies(response, get_settings())
     return GenericAuthResponse(
         ok=True,
         message="Password updated successfully. Please sign in again with your new password.",
@@ -93,19 +83,21 @@ async def update_password(
 
 async def _build_role_dashboard(db: AsyncDatabase, current_user: dict[str, Any], portal: str) -> dict[str, Any]:
     uid = current_user["id"]
-    projects = clean_docs(
+    raw_projects = (
         await db["projects"].find({"user_id": uid}).sort("updated_at", -1).limit(20).to_list(length=20)
     )
+    projects = [cleaned for doc in raw_projects if (cleaned := clean_doc(doc)) is not None]
     project_ids = [p["id"] for p in projects]
     briefs: list[dict[str, Any]] = []
     if project_ids:
-        briefs = clean_docs(
+        raw_briefs = (
             await db["project_briefs"]
             .find({"project_id": {"$in": project_ids}})
             .sort("updated_at", -1)
             .limit(10)
             .to_list(length=10)
         )
+        briefs = [cleaned for doc in raw_briefs if (cleaned := clean_doc(doc)) is not None]
     total_projects = await db["projects"].count_documents({"user_id": uid})
     total_briefs = (
         await db["project_briefs"].count_documents({"project_id": {"$in": project_ids}})
