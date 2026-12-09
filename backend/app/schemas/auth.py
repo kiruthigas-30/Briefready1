@@ -30,6 +30,8 @@ class RegisterRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_registration(self) -> "RegisterRequest":
+        if len(self.password.encode("utf-8")) > 72:
+            raise ValueError("Password cannot exceed 72 characters.")
         if self.confirm_password is not None and self.password != self.confirm_password:
             raise ValueError("Passwords don't match.")
         if not self.terms:
@@ -92,6 +94,8 @@ class ResetPasswordRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_reset(self) -> "ResetPasswordRequest":
+        if len(self.new_password.encode("utf-8")) > 72:
+            raise ValueError("Password cannot exceed 72 characters.")
         if self.confirm_password is not None and self.new_password != self.confirm_password:
             raise ValueError("Passwords don't match.")
         return self

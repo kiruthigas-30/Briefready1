@@ -1,8 +1,9 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -31,6 +32,20 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def _apply_vercel_runtime_defaults(self) -> "Settings":
+        vercel_env = (os.getenv("VERCEL_ENV") or "").strip().lower()
+        if vercel_env == "production":
+            if not (os.getenv("ENVIRONMENT") or "").strip() and "ENVIRONMENT" not in self.model_fields_set:
+                self.ENVIRONMENT = "production"
+            elif vercel_env == "production" and not (os.getenv("ENVIRONMENT") or "").strip():
+                self.ENVIRONMENT = "production"
+            if "DEBUG" not in os.environ:
+                self.DEBUG = False
+            if "TRUST_PROXY_HEADERS" not in os.environ:
+                self.TRUST_PROXY_HEADERS = True
+        return self
 
     APP_NAME: str = "BriefReady API"
     ENVIRONMENT: str = "development"
@@ -190,6 +205,11 @@ class Settings(BaseSettings):
     @property
     def effective_frontend_base_url(self) -> str:
         base = (self.FRONTEND_APP_URL or "http://localhost:3000").strip().rstrip("/")
+        if os.getenv("VERCEL") and base == "http://localhost:3000":
+            for env_key in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_BRANCH_URL", "VERCEL_URL"):
+                host = (os.getenv(env_key) or "").strip().strip("/")
+                if host:
+                    return host if host.startswith(("http://", "https://")) else f"https://{host}"
         if self.is_production and base.startswith("http://") and not base.startswith(("http://localhost", "http://127.0.0.1")):
             return "https://" + base[len("http://"):]
         return base

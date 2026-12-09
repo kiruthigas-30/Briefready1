@@ -127,7 +127,7 @@ async def _issue_session_tokens(
         expires_delta=timedelta(minutes=access_ttl_minutes),
         extra_claims={
             "email": user["email"],
-            "tv": int(user.get("token_version", 1)),
+            "tv": int(user.get("token_version") or 1),
             "role": user["role"],
         },
     )
@@ -157,7 +157,7 @@ async def authenticate_user(
 ) -> tuple[dict[str, Any], str, datetime, str, datetime, int]:
     normalized_email = payload.email.strip().lower()
     user = clean_doc(await db["users"].find_one({"email": normalized_email}))
-    if not user or not verify_password(payload.password, user["hashed_password"]):
+    if not user or not verify_password(payload.password, user.get("hashed_password") or ""):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",

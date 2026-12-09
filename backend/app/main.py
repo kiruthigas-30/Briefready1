@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import contextvars
 import json
 import logging
+import os
 import re
 import uuid
 from urllib.parse import urlparse
@@ -109,7 +110,11 @@ async def lifespan(app_instance: FastAPI):
             type(exc).__name__,
         )
     cleanup_task = None
-    if settings.CLEANUP_INTERVAL_MINUTES > 0 and settings.ENVIRONMENT.strip().lower() != "test":
+    if (
+        settings.CLEANUP_INTERVAL_MINUTES > 0
+        and not os.getenv("VERCEL")
+        and settings.ENVIRONMENT.strip().lower() != "test"
+    ):
         cleanup_task = asyncio.create_task(_periodic_cleanup_loop(settings.CLEANUP_INTERVAL_MINUTES))
     logger.info("BriefReady API starting (environment=%s)", settings.ENVIRONMENT)
     try:
@@ -136,11 +141,22 @@ def _origin_from_headers(headers: dict[bytes, bytes]) -> str | None:
     return None
 
 
-def _is_allowed_origin(origin: str, settings: Settings) -> bool:
+def _is_allowed_origin(
+    origin: str,
+    settings: Settings,
+    headers_dict: dict[bytes, bytes] | None = None,
+) -> bool:
     if origin in settings.cors_origin_list:
         return True
     if not settings.is_production and _DEV_ORIGIN_PATTERN.match(origin):
         return True
+    if headers_dict:
+        fwd_host = headers_dict.get(b"x-forwarded-host", b"").decode("latin-1").split(",")[0].strip()
+        host_hdr = fwd_host or headers_dict.get(b"host", b"").decode("latin-1").strip()
+        if host_hdr:
+            parsed_origin = urlparse(origin)
+            if parsed_origin.netloc.lower() == host_hdr.lower():
+                return True
     return False
 
 
@@ -191,7 +207,7 @@ class SecurityHeadersMiddleware:
                     if (
                         sec_fetch_site == "cross-site"
                         or missing_origin_cross_site
-                        or (req_origin and not _is_allowed_origin(req_origin, settings))
+                        or (req_origin and not _is_allowed_origin(req_origin, settings, headers_dict))
                     ):
                         resp = JSONResponse(
                             status_code=403,

@@ -1,8 +1,10 @@
 import asyncio
 from collections.abc import AsyncGenerator
 import logging
+import os
 from typing import Any, Optional
 from urllib.parse import urlparse
+import weakref
 
 import certifi
 from pymongo import AsyncMongoClient
@@ -12,46 +14,77 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("briefready.database")
 
-# Store AsyncMongoClient per running event loop id to avoid cross-loop errors in TestClient/workers.
-_LOOP_CLIENTS: dict[int, tuple[AsyncMongoClient, str]] = {}
+# Key clients weakly by the live AbstractEventLoop object itself so CPython memory address reuse
+# across serverless invocations can never hand back a client bound to a closed/previous loop.
+_LOOP_CLIENTS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, tuple[AsyncMongoClient, str]
+] = weakref.WeakKeyDictionary()
+_NO_LOOP_CLIENT: tuple[AsyncMongoClient, str] | None = None
 
 
-def _current_loop_key() -> int:
-    try:
-        return id(asyncio.get_running_loop())
-    except RuntimeError:
-        return 0
+def _build_mongo_client(uri: str) -> AsyncMongoClient:
+    settings = get_settings()
+    lower_uri = uri.lower()
+    uses_tls = (
+        lower_uri.startswith("mongodb+srv://")
+        or "tls=true" in lower_uri
+        or "ssl=true" in lower_uri
+    )
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    client_kwargs: dict[str, Any] = {
+        "tz_aware": True,
+        "connectTimeoutMS": settings.MONGODB_CONNECT_TIMEOUT_MS,
+        "serverSelectionTimeoutMS": settings.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
+        "maxPoolSize": 20 if is_serverless else 50,
+        "minPoolSize": 0 if is_serverless else 1,
+    }
+    if uses_tls:
+        client_kwargs["tlsCAFile"] = certifi.where()
+    return AsyncMongoClient(uri, **client_kwargs)
+
+
+def _prune_closed_loops() -> None:
+    for loop_obj in list(_LOOP_CLIENTS.keys()):
+        if loop_obj.is_closed():
+            _LOOP_CLIENTS.pop(loop_obj, None)
 
 
 def get_mongo_client() -> AsyncMongoClient:
+    global _NO_LOOP_CLIENT
     settings = get_settings()
     uri = settings.mongo_uri
     if not uri:
         raise RuntimeError("MONGODB_URL is not configured.")
 
-    loop_key = _current_loop_key()
-    cached = _LOOP_CLIENTS.get(loop_key)
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    if running_loop is None or running_loop.is_closed():
+        if _NO_LOOP_CLIENT is not None:
+            client, cached_uri = _NO_LOOP_CLIENT
+            if cached_uri == uri:
+                return client
+        client = _build_mongo_client(uri)
+        _NO_LOOP_CLIENT = (client, uri)
+        return client
+
+    _prune_closed_loops()
+    cached = _LOOP_CLIENTS.get(running_loop)
     if cached is not None:
         client, cached_uri = cached
-        if cached_uri == uri:
+        bound_loop = getattr(client, "_loop", None)
+        if (
+            cached_uri == uri
+            and (bound_loop is None or bound_loop is running_loop)
+            and not running_loop.is_closed()
+        ):
             return client
-        # URI changed (e.g., settings override in tests); replace cleanly.
-        _LOOP_CLIENTS.pop(loop_key, None)
+        _LOOP_CLIENTS.pop(running_loop, None)
 
-    lower_uri = uri.lower()
-    uses_tls = lower_uri.startswith("mongodb+srv://") or "tls=true" in lower_uri or "ssl=true" in lower_uri
-    client_kwargs: dict[str, Any] = {
-        "tz_aware": True,
-        "connectTimeoutMS": settings.MONGODB_CONNECT_TIMEOUT_MS,
-        "serverSelectionTimeoutMS": settings.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
-        "maxPoolSize": 50,
-        "minPoolSize": 1,
-    }
-    if uses_tls:
-        client_kwargs["tlsCAFile"] = certifi.where()
-
-    client = AsyncMongoClient(uri, **client_kwargs)
-    _LOOP_CLIENTS[loop_key] = (client, uri)
+    client = _build_mongo_client(uri)
+    _LOOP_CLIENTS[running_loop] = (client, uri)
     return client
 
 
@@ -89,12 +122,20 @@ async def ping_mongo() -> bool:
 
 
 async def close_mongo_client() -> None:
-    loop_key = _current_loop_key()
-    cached = _LOOP_CLIENTS.pop(loop_key, None)
-    if cached is not None:
-        client, _ = cached
-        await client.close()
-        logger.info("Closed MongoDB client connection.")
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    if running_loop is not None:
+        cached = _LOOP_CLIENTS.pop(running_loop, None)
+        if cached is not None:
+            client, _ = cached
+            try:
+                await client.close()
+                logger.info("Closed MongoDB client connection.")
+            except Exception as exc:
+                logger.warning("Failed to close MongoDB client cleanly: %s", type(exc).__name__)
 
 
 async def get_db() -> AsyncGenerator[AsyncDatabase, None]:

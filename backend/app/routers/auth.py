@@ -290,7 +290,7 @@ async def resend_verification(
                 if revoked is None:
                     candidate = clean_doc(await db["users"].find_one({"id": int(sub)}))
                     if candidate and (
-                        tv is None or int(tv) == int(candidate.get("token_version", 1))
+                        tv is None or int(tv) == int(candidate.get("token_version") or 1)
                     ):
                         current_user = candidate
         except (jwt.InvalidTokenError, TypeError, ValueError):
@@ -355,7 +355,7 @@ async def session_status(
         if not user:
             return MeResponse(authenticated=False, user=None)
         tv = payload.get("tv")
-        if tv is not None and int(tv) != int(user.get("token_version", 1)):
+        if tv is not None and int(tv) != int(user.get("token_version") or 1):
             return MeResponse(authenticated=False, user=None)
         return MeResponse(authenticated=True, user=UserResponse.model_validate(user))
     except (jwt.InvalidTokenError, TypeError, ValueError):

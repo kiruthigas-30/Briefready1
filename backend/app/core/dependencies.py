@@ -199,7 +199,7 @@ async def get_current_user(
         )
 
     token_version = payload.get("tv")
-    if token_version is not None and int(token_version) != int(user.get("token_version", 1)):
+    if token_version is not None and int(token_version) != int(user.get("token_version") or 1):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session invalidated. Please sign in again.",
